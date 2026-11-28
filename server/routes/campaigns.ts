@@ -28,9 +28,18 @@ import { getSuppressedEmailMap } from '../utils/suppression.ts';
 export const campaignsRouter = Router();
 
 let campaignWorkerTrigger: ((campaignId: string) => void) | null = null;
+let campaignServerlessStep: ((campaignId: string) => Promise<void>) | null = null;
+
+function isServerlessRuntime(): boolean {
+  return process.env.VERCEL === '1' || process.env.VERCEL === 'true';
+}
 
 export function registerCampaignWorkerTrigger(fn: (campaignId: string) => void): void {
   campaignWorkerTrigger = fn;
+}
+
+export function registerCampaignServerlessStep(fn: (campaignId: string) => Promise<void>): void {
+  campaignServerlessStep = fn;
 }
 
 export function notifyCampaignWorker(campaignId: string): void {
@@ -476,10 +485,18 @@ campaignsRouter.get('/:id', async (req, res) => {
       : undefined;
 
   try {
-    const campaign = await Campaign.findById(id).lean();
+    let campaign = await Campaign.findById(id).lean();
     if (!campaign) {
       res.status(404).json({ error: 'Campaign not found.', code: 'NOT_FOUND' });
       return;
+    }
+
+    if (isServerlessRuntime() && campaign.status === 'Sending' && campaignServerlessStep) {
+      await campaignServerlessStep(id);
+      const refreshed = await Campaign.findById(id).lean();
+      if (refreshed) {
+        campaign = refreshed;
+      }
     }
 
     const recipientFilter: Record<string, unknown> = { campaignId: campaign._id };
@@ -946,6 +963,23 @@ campaignsRouter.post('/:id/launch', async (req, res) => {
     campaign.lastError = '';
     await campaign.save();
 
+    if (isServerlessRuntime() && campaignServerlessStep) {
+      await campaignServerlessStep(id);
+      const refreshedCampaign = await Campaign.findById(id);
+      const refreshedCounts = await recomputeCampaignStats(campaign._id as mongoose.Types.ObjectId);
+      res.json({
+        ok: true,
+        campaign: serializeCampaign(refreshedCampaign || campaign, {
+          counts: refreshedCounts,
+          mailboxName: mailbox.name,
+          mailboxEmail: mailbox.senderEmail,
+          mailboxVerified: true,
+          mailboxEnabled: true,
+        }),
+      });
+      return;
+    }
+
     const counts = await recomputeCampaignStats(campaign._id as mongoose.Types.ObjectId);
     notifyCampaignWorker(id);
 
@@ -1062,13 +1096,18 @@ campaignsRouter.post('/:id/resume', async (req, res) => {
       campaign.pausedAt = undefined;
       campaign.lastError = '';
       await campaign.save();
-      notifyCampaignWorker(id);
+      if (isServerlessRuntime() && campaignServerlessStep) {
+        await campaignServerlessStep(id);
+      } else {
+        notifyCampaignWorker(id);
+      }
     }
 
+    const latestCampaign = (await Campaign.findById(id)) || campaign;
     const counts = await recomputeCampaignStats(campaign._id as mongoose.Types.ObjectId);
     res.json({
       ok: true,
-      campaign: serializeCampaign(campaign, {
+      campaign: serializeCampaign(latestCampaign, {
         counts,
         mailboxName: mailbox.name,
         mailboxEmail: mailbox.senderEmail,

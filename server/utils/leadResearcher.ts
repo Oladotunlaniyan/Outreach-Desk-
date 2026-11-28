@@ -136,6 +136,7 @@ export interface LeadResearchDeps {
   skipCache?: boolean;
   skipUsageLogging?: boolean;
   workerId?: string;
+  singleStep?: boolean;
 }
 
 export class ResearchBatchPauseError extends Error {
@@ -1490,6 +1491,9 @@ export async function createLeadResearchJob(
 }
 
 export function triggerResearchJobWorker(jobId: string, deps: LeadResearchDeps = {}): void {
+  if (process.env.VERCEL === '1' || process.env.VERCEL === 'true') {
+    return;
+  }
   if (activeResearchWorkers.has(jobId)) return;
   const runPromise: Promise<void> = runResearchJobUntilStop(jobId, deps)
     .then(() => undefined)
@@ -1603,6 +1607,13 @@ export async function runResearchJobUntilStop(
         await job.save();
         return job;
       }
+
+      if (deps.singleStep) {
+        job.status = 'Pending';
+        job.workerLease = undefined;
+        await job.save();
+        return job;
+      }
     }
 
     // Phase 2: Batch Website Crawling + DeepSeek Extraction
@@ -1696,6 +1707,12 @@ export async function runResearchJobUntilStop(
         job.progress.processedCandidateCount < job.rawCandidates.length &&
         job.prospects.length < job.query.desiredCount
       ) {
+        if (deps.singleStep) {
+          job.status = 'Pending';
+          job.workerLease = undefined;
+          await job.save();
+          return job;
+        }
         await sleepFn(deps.completionFn ? 0 : 1000);
       }
     }

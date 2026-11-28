@@ -11,6 +11,7 @@ import {
   generateResearchDraftEmails,
   importApprovedResearchProspects,
   recomputeJobCounts,
+  runResearchJobUntilStop,
   serializeResearchJob,
   triggerResearchJobWorker,
   updateProspectSchema,
@@ -87,8 +88,17 @@ researchRouter.get('/jobs/:id', async (req, res) => {
       return;
     }
 
+    const isServerless = process.env.VERCEL === '1' || process.env.VERCEL === 'true';
+    const leaseExpired =
+      !job.workerLease?.expiresAt || job.workerLease.expiresAt <= new Date();
+    const activeJob =
+      isServerless &&
+      (job.status === 'Pending' || (job.status === 'Running' && leaseExpired))
+        ? (await runResearchJobUntilStop(id, { singleStep: true })) || job
+        : job;
+
     res.json({
-      job: serializeResearchJob(job),
+      job: serializeResearchJob(activeJob),
     });
   } catch (err) {
     console.error('[Outreach Desk] Failed to load research job:', err);

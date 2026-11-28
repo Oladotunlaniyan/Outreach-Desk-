@@ -6,7 +6,10 @@ import {
   CampaignRecipient,
   EmailMessage,
 } from '../models/index.ts';
-import { registerCampaignWorkerTrigger } from '../routes/campaigns.ts';
+import {
+  registerCampaignServerlessStep,
+  registerCampaignWorkerTrigger,
+} from '../routes/campaigns.ts';
 import { recomputeCampaignStats } from './campaignValidation.ts';
 import {
   sendEmailViaMailbox,
@@ -29,6 +32,8 @@ export interface CampaignWorkerDeps {
   ) => Promise<SendEmailServiceResult>;
   sleep?: (ms: number) => Promise<void>;
   workerId?: string;
+  maxRecipients?: number;
+  maxDurationMs?: number;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -183,9 +188,18 @@ export async function processCampaignBatch(
   try {
     await reconcileStaleRecipients(campaignId, now);
 
-    const batchSize = Math.min(50, Math.max(1, campaign.sendConfig?.batchSize ?? 8));
+    const configuredBatchSize = Math.min(50, Math.max(1, campaign.sendConfig?.batchSize ?? 8));
+    const batchSize =
+      typeof deps.maxRecipients === 'number' && deps.maxRecipients > 0
+        ? Math.min(configuredBatchSize, Math.floor(deps.maxRecipients))
+        : configuredBatchSize;
     const delayMs = Math.min(30000, Math.max(0, campaign.sendConfig?.delayMs ?? 1500));
     const concurrency = Math.min(3, Math.max(1, campaign.sendConfig?.concurrency ?? 1));
+    const batchStartedAt = Date.now();
+    const maxDurationMs =
+      typeof deps.maxDurationMs === 'number' && deps.maxDurationMs > 0
+        ? deps.maxDurationMs
+        : null;
     const dailySendCap =
       typeof campaign.sendConfig?.dailySendCap === 'number' &&
       campaign.sendConfig.dailySendCap > 0
@@ -197,6 +211,10 @@ export async function processCampaignBatch(
 
     const processSingleSlot = async (slotIndex: number) => {
       if (stopRequested) return;
+      if (maxDurationMs !== null && Date.now() - batchStartedAt >= maxDurationMs) {
+        stopRequested = true;
+        return;
+      }
 
       // Re-check live campaign status before claiming next recipient
       const liveCampaign = await Campaign.findById(campaignId)
@@ -527,8 +545,21 @@ export async function processCampaignBatch(
 
 const activeLoops = new Map<string, Promise<void>>();
 
+export async function runCampaignStepForServerless(campaignId: string): Promise<void> {
+  if (!mongoose.isValidObjectId(campaignId)) return;
+  const db = getDatabaseStatus();
+  if (!db.connected) return;
+  await processCampaignBatch(campaignId, {
+    maxRecipients: 3,
+    maxDurationMs: 6500,
+  });
+}
+
 export function triggerCampaignWorker(campaignId: string): void {
   if (!mongoose.isValidObjectId(campaignId)) return;
+  if (process.env.VERCEL === '1' || process.env.VERCEL === 'true') {
+    return;
+  }
   if (activeLoops.has(campaignId)) return;
 
   const runner = (async () => {
@@ -581,3 +612,4 @@ export async function recoverInterruptedCampaigns(): Promise<number> {
 }
 
 registerCampaignWorkerTrigger(triggerCampaignWorker);
+registerCampaignServerlessStep(runCampaignStepForServerless);

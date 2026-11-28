@@ -14,6 +14,7 @@ import { senderProfileRouter } from './routes/senderProfile.ts';
 import { settingsRouter } from './routes/settings.ts';
 import { suppressionsRouter } from './routes/suppressions.ts';
 import { unsubscribeRouter } from './routes/unsubscribe.ts';
+import './utils/campaignWorker.ts';
 
 export interface CreateApiAppOptions {
   ensureDbOnRequest?: boolean;
