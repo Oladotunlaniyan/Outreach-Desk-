@@ -67,7 +67,7 @@ export function getEnvConfig() {
     hasPersistentJwtSecret: Boolean(jwtSecret),
     mailboxEncryptionKey: cleanEnv(process.env.MAILBOX_ENCRYPTION_KEY),
     bounceWebhookSecret: cleanEnv(process.env.BOUNCE_WEBHOOK_SECRET),
-    geminiApiKey: cleanEnv(process.env.GEMINI_API_KEY),
+    tavilyApiKey: cleanEnv(process.env.TAVILY_API_KEY),
     deepseekApiKey:
       cleanEnv(process.env.DEEPSEEK_API_KEY) ||
       cleanEnv(process.env.DEEPSEEK_KEY) ||

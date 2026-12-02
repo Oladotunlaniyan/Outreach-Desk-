@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   KeyRound,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
@@ -343,6 +344,33 @@ export function SettingsPage({ onMailboxChanged }: SettingsPageProps) {
                   <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
                 )}
                 {settings?.deepseek?.configured ? 'Configured' : 'Missing key'}
+              </span>
+            </div>
+
+            <div className="px-6 py-4 flex items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <Search className="h-5 w-5 text-slate-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    Tavily Web Search (AI lead discovery)
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    <code className="font-mono">TAVILY_API_KEY</code>
+                    {settings?.tavilyConfigured
+                      ? ' configured server-side (primary search provider)'
+                      : ' not set — uses rate-limited Tavily keyless fallback'}
+                  </div>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 shrink-0">
+                <CheckCircle2
+                  className={`h-4 w-4 ${
+                    settings?.tavilyConfigured
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-blue-600 dark:text-blue-400'
+                  }`}
+                />
+                {settings?.tavilyConfigured ? 'Configured' : 'Keyless active'}
               </span>
             </div>
 

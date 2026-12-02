@@ -43,7 +43,7 @@ export interface AuthStatusResponse {
   dbConfigured: boolean;
   dbConnected: boolean;
   dbState: DatabaseConnectionState;
-  geminiConfigured: boolean;
+  tavilyConfigured?: boolean;
   deepseekConfigured?: boolean;
 }
 
@@ -324,7 +324,7 @@ export interface SettingsOverviewResponse {
     accessCodeConfigured: boolean;
     jwtSecretConfigured: boolean;
   };
-  geminiConfigured: boolean;
+  tavilyConfigured?: boolean;
   deepseek?: {
     configured: boolean;
     model: string;

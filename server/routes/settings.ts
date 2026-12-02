@@ -24,7 +24,7 @@ settingsRouter.get('/overview', (_req, res) => {
       accessCodeConfigured: Boolean(env.accessCode),
       jwtSecretConfigured: env.hasPersistentJwtSecret,
     },
-    geminiConfigured: Boolean(env.geminiApiKey),
+    tavilyConfigured: Boolean(env.tavilyApiKey),
     deepseek: {
       configured: Boolean(env.deepseekApiKey),
       model: env.deepseekModel,

@@ -29,8 +29,10 @@ import {
 } from '../models/index.ts';
 import { researchRouter } from '../routes/research.ts';
 import { resetAiRateLimitForTests } from '../utils/aiUsageTracker.ts';
+import { TavilyKeylessLimitError } from '@tavily/core';
 import { DeepSeekClientError } from '../utils/deepseekClient.ts';
 import {
+  ResearchBatchPauseError,
   annotateProspectDuplicates,
   crawlCandidateWebsite,
   createLeadResearchJob,
@@ -1136,6 +1138,76 @@ async function main() {
       jobHarness.restore();
       leadMocks.restore();
       if (origReadyState) Object.defineProperty(mongoose.connection, 'readyState', origReadyState);
+    }
+  });
+
+  // 9. Tavily API key priority, keyless fallback, and rate-limit classification
+  await runTest('9. Tavily search supports TAVILY_API_KEY priority, keyless mode, and rate-limit pause', async () => {
+    const prevTavily = process.env.TAVILY_API_KEY;
+    try {
+      process.env.TAVILY_API_KEY = 'tvly-test-key-123';
+
+      let receivedApiKey: string | undefined;
+      const keyedHits = await performRealWebSearch(
+        `tavily keyed test ${Date.now()}`,
+        {
+          skipCache: true,
+          tavilySearchFn: async (q, opts) => {
+            receivedApiKey = opts.apiKey;
+            return [
+              { title: 'Acme', url: 'https://acme.example.com', snippet: 'Acme site', query: q },
+              { title: 'Beta', url: 'https://beta.example.com', snippet: 'Beta site', query: q },
+              { title: 'Gamma', url: 'https://gamma.example.com', snippet: 'Gamma site', query: q },
+              { title: 'Delta', url: 'https://delta.example.com', snippet: 'Delta site', query: q },
+            ];
+          },
+          fetchPageFn: async () => ({
+            ok: true,
+            status: 200,
+            finalUrl: 'https://html.duckduckgo.com/html/',
+            contentType: 'text/html',
+            body: '',
+          }),
+        }
+      );
+      assert.equal(receivedApiKey, 'tvly-test-key-123');
+      assert.equal(keyedHits.length, 4);
+
+      delete process.env.TAVILY_API_KEY;
+      let rateLimitedError: unknown = null;
+      try {
+        await performRealWebSearch(`tavily keyless limit ${Date.now()}`, {
+          skipCache: true,
+          tavilySearchFn: async () => {
+            throw new TavilyKeylessLimitError({
+              message: 'Hourly keyless search cap reached',
+              status: 429,
+              body: {},
+              capType: 'hourly_cap_reached',
+              retryAfter: 45,
+              bonusEligible: false,
+              continuationPaths: [],
+            });
+          },
+          fetchPageFn: async () => ({
+            ok: true,
+            status: 200,
+            finalUrl: 'https://html.duckduckgo.com/html/',
+            contentType: 'text/html',
+            body: '',
+          }),
+        });
+      } catch (err) {
+        rateLimitedError = err;
+      }
+
+      assert.ok(rateLimitedError instanceof ResearchBatchPauseError);
+      assert.equal(rateLimitedError.code, 'WEB_SEARCH_RATE_LIMITED');
+      assert.equal(rateLimitedError.retryAfterSeconds, 45);
+      assert.equal(rateLimitedError.fatal, false);
+    } finally {
+      if (prevTavily === undefined) delete process.env.TAVILY_API_KEY;
+      else process.env.TAVILY_API_KEY = prevTavily;
     }
   });
 

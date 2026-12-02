@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { GoogleGenAI } from '@google/genai';
+import { tavily, TavilyKeylessLimitError, TavilyRequestError } from '@tavily/core';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { getDatabaseStatus } from '../config/db.ts';
@@ -35,7 +35,6 @@ import {
 import { logEvent } from './logger.ts';
 import { getSuppressedEmailMap } from './suppression.ts';
 import {
-  assertPublicHttpTarget,
   fetchSafePublicUrl,
   validatePublicHttpUrl,
   type SafeHttpFetchOptions,
@@ -130,6 +129,11 @@ export interface CrawledSiteSummary {
 
 export interface LeadResearchDeps {
   searchWebFn?: (query: string, signal?: AbortSignal) => Promise<WebSearchHit[]>;
+  tavilySearchFn?: (
+    query: string,
+    options: { apiKey?: string },
+    signal?: AbortSignal
+  ) => Promise<WebSearchHit[]>;
   fetchPageFn?: (url: string, options?: SafeHttpFetchOptions) => Promise<SafeHttpFetchResult>;
   completionFn?: (options: DeepSeekCompletionOptions) => Promise<DeepSeekCompletionResult>;
   sleepFn?: (ms: number) => Promise<void>;
@@ -545,111 +549,51 @@ async function setCachedPayload(
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Live Web Search (Gemini Google Search Grounding + DuckDuckGo Fallback)    */
+/*  Live Web Search (Tavily + DuckDuckGo Fallback)                            */
 /* -------------------------------------------------------------------------- */
 
-async function resolveGroundingRedirectUrl(
-  rawUrl: string,
-  signal?: AbortSignal
-): Promise<string> {
-  const checked = validatePublicHttpUrl(rawUrl);
-  if (!checked.ok) return '';
-
-  let currentUrl = checked.url.toString();
-  if (!checked.url.hostname.toLowerCase().includes('vertexaisearch.cloud.google.com')) {
-    return currentUrl;
-  }
-
-  try {
-    for (let hop = 0; hop < 3; hop += 1) {
-      const targetCheck = await assertPublicHttpTarget(currentUrl);
-      if (!targetCheck.ok) return '';
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
-      const onAbort = () => controller.abort();
-      signal?.addEventListener('abort', onAbort, { once: true });
-      try {
-        const res = await fetch(targetCheck.url.toString(), {
-          method: 'GET',
-          redirect: 'manual',
-          signal: controller.signal,
-        });
-        const loc = res.headers.get('location');
-        if (loc) {
-          const resolved = new URL(loc, targetCheck.url).toString();
-          const validDest = validatePublicHttpUrl(resolved);
-          if (!validDest.ok) return '';
-          currentUrl = validDest.url.toString();
-          if (!validDest.url.hostname.toLowerCase().includes('vertexaisearch.cloud.google.com')) {
-            return currentUrl;
-          }
-          continue;
-        }
-        return '';
-      } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onAbort);
-      }
-    }
-    return '';
-  } catch {
-    return '';
-  }
-}
-
-async function searchWithGeminiGoogleSearch(
+async function searchWithTavily(
   query: string,
+  options: { apiKey?: string },
   signal?: AbortSignal
 ): Promise<WebSearchHit[]> {
-  const env = getEnvConfig();
-  if (!env.geminiApiKey) return [];
+  if (signal?.aborted) {
+    throw new Error('Research cancelled');
+  }
 
-  const ai = new GoogleGenAI({
-    apiKey: env.geminiApiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: `Find official business websites and leadership/contact pages matching this B2B prospect search query: ${query}. Return factual company names and their official websites from Google Search results.`,
-    config: {
-      tools: [{ googleSearch: {} }],
-    },
+  const client = tavily(options.apiKey ? { apiKey: options.apiKey } : {});
+  const response = await client.search(query, {
+    searchDepth: 'basic',
+    maxResults: 12,
+    includeRawContent: false,
+    timeout: 10,
   });
 
   if (signal?.aborted) {
     throw new Error('Research cancelled');
   }
 
-  const chunks =
-    (
-      response.candidates?.[0]?.groundingMetadata?.groundingChunks as
-        | Array<{ web?: { uri?: string; title?: string } }>
-        | undefined
-    ) || [];
-
-  const responseText = (response.text || '').slice(0, 2000);
   const hits: WebSearchHit[] = [];
   const seenUrls = new Set<string>();
 
-  for (const chunk of chunks.slice(0, 15)) {
-    const rawUri = chunk?.web?.uri?.trim() || '';
-    if (!rawUri) continue;
-    const resolvedUrl = await resolveGroundingRedirectUrl(rawUri, signal);
-    if (!resolvedUrl || seenUrls.has(resolvedUrl)) continue;
-    seenUrls.add(resolvedUrl);
+  for (const item of response.results || []) {
+    const rawUrl = typeof item?.url === 'string' ? item.url.trim() : '';
+    if (!rawUrl) continue;
+    const valid = validatePublicHttpUrl(rawUrl);
+    if (!valid.ok) continue;
 
-    const domain = normalizeWebsiteDomain(resolvedUrl);
-    if (!domain || isDirectoryOrSocialDomain(domain)) continue;
+    const cleanUrl = valid.url.toString();
+    const domain = normalizeWebsiteDomain(cleanUrl);
+    if (!domain || isDirectoryOrSocialDomain(domain) || seenUrls.has(cleanUrl)) continue;
+    seenUrls.add(cleanUrl);
 
     hits.push({
-      title: (chunk.web?.title || domain).trim().slice(0, 180),
-      url: resolvedUrl,
-      snippet: responseText.slice(0, 400),
+      title: (typeof item.title === 'string' && item.title.trim() ? item.title.trim() : domain).slice(0, 180),
+      url: cleanUrl,
+      snippet: (typeof item.content === 'string' ? item.content : '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 450),
       query,
     });
   }
@@ -723,7 +667,7 @@ async function searchWithDuckDuckGoHtml(
 
 export async function performRealWebSearch(
   query: string,
-  deps: Pick<LeadResearchDeps, 'searchWebFn' | 'fetchPageFn' | 'skipCache'> = {},
+  deps: Pick<LeadResearchDeps, 'searchWebFn' | 'tavilySearchFn' | 'fetchPageFn' | 'skipCache'> = {},
   signal?: AbortSignal
 ): Promise<WebSearchHit[]> {
   if (deps.searchWebFn) {
@@ -738,57 +682,93 @@ export async function performRealWebSearch(
     }
   }
 
+  const env = getEnvConfig();
   const fetchImpl = deps.fetchPageFn ?? fetchSafePublicUrl;
+  const tavilyImpl = deps.tavilySearchFn ?? searchWithTavily;
+  const skipExternalProviders = Boolean(deps.fetchPageFn) && !deps.tavilySearchFn;
   const combined: WebSearchHit[] = [];
   const seenUrls = new Set<string>();
   let searchProviderError: Error | null = null;
+  let retryAfterSeconds: number | undefined;
 
-  try {
-    const geminiHits = await searchWithGeminiGoogleSearch(query, signal);
-    for (const hit of geminiHits) {
+  const appendHits = (hits: WebSearchHit[]) => {
+    for (const hit of hits) {
       if (!seenUrls.has(hit.url)) {
         seenUrls.add(hit.url);
         combined.push(hit);
       }
     }
-  } catch (err) {
-    searchProviderError = err instanceof Error ? err : new Error('Gemini Google Search failed');
-    logEvent('warn', 'research.gemini_search_fallback', {
-      error: searchProviderError.message,
-    });
+  };
+
+  const recordProviderError = (err: unknown, fallbackMessage: string) => {
+    const errorObj = err instanceof Error ? err : new Error(fallbackMessage);
+    if (!searchProviderError) {
+      searchProviderError = errorObj;
+    }
+    if (err instanceof TavilyKeylessLimitError && typeof err.retryAfter === 'number') {
+      retryAfterSeconds = err.retryAfter;
+    }
+    return errorObj;
+  };
+
+  if (!skipExternalProviders) {
+    // 1. Primary: Tavily Search (API key when configured, keyless mode otherwise)
+    const tavilyOptions = env.tavilyApiKey ? { apiKey: env.tavilyApiKey } : {};
+    try {
+      const tavilyHits = await tavilyImpl(query, tavilyOptions, signal);
+      appendHits(tavilyHits);
+    } catch (err) {
+      const errorObj = recordProviderError(err, 'Tavily search failed');
+      logEvent('warn', 'research.tavily_search_fallback', {
+        mode: env.tavilyApiKey ? 'api_key' : 'keyless',
+        error: errorObj.message,
+      });
+    }
   }
 
+  // 5. Final fallback: DuckDuckGo HTML public search
   if (combined.length < 6) {
     try {
       const ddgHits = await searchWithDuckDuckGoHtml(query, fetchImpl, signal);
-      for (const hit of ddgHits) {
-        if (!seenUrls.has(hit.url)) {
-          seenUrls.add(hit.url);
-          combined.push(hit);
-        }
-      }
+      appendHits(ddgHits);
     } catch (err) {
-      if (!searchProviderError) {
-        searchProviderError = err instanceof Error ? err : new Error('Web search fallback failed');
-      }
+      const errorObj = recordProviderError(err, 'Web search fallback failed');
       logEvent('warn', 'research.duckduckgo_search_failed', {
-        error: err instanceof Error ? err.message : 'DuckDuckGo search failed',
+        error: errorObj.message,
       });
     }
   }
 
   if (combined.length === 0 && searchProviderError) {
-    const msg = searchProviderError.message || 'Web search failed.';
+    const providerErr: unknown = searchProviderError;
+    const msg =
+      providerErr instanceof Error && providerErr.message
+        ? providerErr.message
+        : 'Web search failed.';
     const lower = msg.toLowerCase();
+    const isTavilyAuth =
+      providerErr instanceof TavilyRequestError &&
+      (providerErr.status === 401 || providerErr.status === 403);
+    const isTavilyQuota =
+      providerErr instanceof TavilyKeylessLimitError ||
+      (providerErr instanceof TavilyRequestError &&
+        (providerErr.status === 429 || providerErr.status === 432 || providerErr.status === 433));
     const isAuth =
-      lower.includes('api key') || lower.includes('permission') || lower.includes('unauthorized');
-    const isRateLimit = lower.includes('429') || lower.includes('quota') || lower.includes('rate');
+      isTavilyAuth ||
+      lower.includes('api key') ||
+      lower.includes('permission') ||
+      lower.includes('unauthorized');
+    const isRateLimit =
+      isTavilyQuota ||
+      lower.includes('429') ||
+      lower.includes('quota') ||
+      lower.includes('rate');
     throw new ResearchBatchPauseError(
       `Web search error: ${msg}`,
       isAuth ? 'WEB_SEARCH_AUTH_ERROR' : isRateLimit ? 'WEB_SEARCH_RATE_LIMITED' : 'WEB_SEARCH_ERROR',
       {
         fatal: isAuth,
-        ...(isRateLimit ? { retryAfterSeconds: 30 } : {}),
+        ...(isRateLimit ? { retryAfterSeconds: retryAfterSeconds ?? 30 } : {}),
       }
     );
   }
