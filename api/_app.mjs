@@ -1132,8 +1132,17 @@ function getEnvConfig() {
       "[Outreach Desk] JWT_SECRET is not set. Using an ephemeral runtime secret; tokens will reset on server restart."
     );
   }
-  const rawDeepseekBaseUrl = cleanEnv(process.env.DEEPSEEK_BASE_URL) || "https://api.deepseek.com";
+  const freeaiApiKey = cleanEnv(process.env.FREEAI_API_KEY);
+  const groqApiKey = cleanEnv(process.env.GROQ_API_KEY);
+  const explicitDeepseekBaseUrl = cleanEnv(process.env.DEEPSEEK_BASE_URL);
+  const explicitDeepseekModel = cleanEnv(process.env.DEEPSEEK_MODEL);
+  const explicitDeepseekKey = cleanEnv(process.env.DEEPSEEK_API_KEY) || cleanEnv(process.env.DEEPSEEK_KEY) || cleanEnv(process.env.DEEPSEEK_API) || cleanEnv(process.env.VITE_DEEPSEEK_API_KEY);
+  const useFreeAiDefaults = Boolean(freeaiApiKey && !explicitDeepseekBaseUrl);
+  const useGroqDefaults = Boolean(!useFreeAiDefaults && groqApiKey && !explicitDeepseekBaseUrl);
+  const rawDeepseekBaseUrl = explicitDeepseekBaseUrl || (useFreeAiDefaults ? "https://www.freeai.com/api/v1" : useGroqDefaults ? "https://api.groq.com/openai/v1" : "https://api.deepseek.com");
   const deepseekBaseUrl = rawDeepseekBaseUrl.replace(/\/+$/, "");
+  const deepseekModel = explicitDeepseekModel || (useFreeAiDefaults || deepseekBaseUrl.includes("freeai.com") ? "auto/coding:free" : useGroqDefaults || deepseekBaseUrl.includes("groq.com") ? "llama-3.3-70b-versatile" : "deepseek-chat");
+  const deepseekApiKey = useFreeAiDefaults ? freeaiApiKey : useGroqDefaults ? groqApiKey : explicitDeepseekKey || freeaiApiKey || groqApiKey;
   const rawTimeout = Number(cleanEnv(process.env.DEEPSEEK_TIMEOUT_MS));
   const deepseekTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 5e3 && rawTimeout <= 6e4 ? Math.round(rawTimeout) : 25e3;
   return {
@@ -1146,8 +1155,10 @@ function getEnvConfig() {
     mailboxEncryptionKey: cleanEnv(process.env.MAILBOX_ENCRYPTION_KEY),
     bounceWebhookSecret: cleanEnv(process.env.BOUNCE_WEBHOOK_SECRET),
     tavilyApiKey: cleanEnv(process.env.TAVILY_API_KEY),
-    deepseekApiKey: cleanEnv(process.env.DEEPSEEK_API_KEY) || cleanEnv(process.env.DEEPSEEK_KEY) || cleanEnv(process.env.DEEPSEEK_API) || cleanEnv(process.env.VITE_DEEPSEEK_API_KEY),
-    deepseekModel: cleanEnv(process.env.DEEPSEEK_MODEL) || "deepseek-chat",
+    freeaiConfigured: Boolean(freeaiApiKey),
+    groqConfigured: Boolean(groqApiKey),
+    deepseekApiKey,
+    deepseekModel,
     deepseekBaseUrl,
     deepseekTimeoutMs,
     appUrl: cleanEnv(process.env.APP_URL) || "http://localhost:3000",
@@ -1823,6 +1834,7 @@ async function createDeepSeekChatCompletion(options) {
   const maxAttempts = options.responseFormat === "json_object" && options.retryOnBlankJson !== false ? 2 : 1;
   try {
     let lastResult = null;
+    let omitResponseFormat = false;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const requestBody = {
         model,
@@ -1831,7 +1843,7 @@ async function createDeepSeekChatCompletion(options) {
         max_tokens: maxTokens,
         stream: false
       };
-      if (options.responseFormat === "json_object") {
+      if (options.responseFormat === "json_object" && !omitResponseFormat) {
         requestBody.response_format = { type: "json_object" };
       }
       const response = await fetchImpl(`${baseUrl}/chat/completions`, {
@@ -1849,7 +1861,7 @@ async function createDeepSeekChatCompletion(options) {
         const upstreamMsg = parseUpstreamErrorMessage(rawErrorText, apiKey).toLowerCase();
         if (response.status === 401 || response.status === 403) {
           throw new DeepSeekClientError(
-            "DeepSeek rejected the configured API key. Verify DEEPSEEK_API_KEY on the server.",
+            "AI API key was rejected. Verify your configured API key on the server.",
             "AI_INVALID_CREDENTIALS",
             502,
             "auth_error"
@@ -1857,7 +1869,7 @@ async function createDeepSeekChatCompletion(options) {
         }
         if (response.status === 402) {
           throw new DeepSeekClientError(
-            "DeepSeek API account has insufficient balance. Top up your DeepSeek balance to continue.",
+            "AI API account has insufficient balance. Top up your balance or switch to a free provider.",
             "AI_INSUFFICIENT_BALANCE",
             402,
             "insufficient_balance"
@@ -1867,31 +1879,36 @@ async function createDeepSeekChatCompletion(options) {
           const retryHeader = response.headers.get("retry-after");
           const retryAfterSeconds = retryHeader ? Number(retryHeader) || 15 : 15;
           throw new DeepSeekClientError(
-            "DeepSeek API rate limit reached. Wait a moment before retrying.",
+            "AI API rate limit reached. Wait a moment before retrying.",
             "AI_RATE_LIMITED",
             429,
             "rate_limit",
             retryAfterSeconds
           );
         }
-        if (response.status === 404 || response.status === 400 && (upstreamMsg.includes("model") || upstreamMsg.includes("not exist"))) {
+        const isModelError = response.status === 404 || response.status === 400 && (upstreamMsg.includes("model") || upstreamMsg.includes("not exist"));
+        if (isModelError) {
           throw new DeepSeekClientError(
-            `Configured DeepSeek model "${model}" is unavailable or unsupported.`,
+            `Configured AI model "${model}" is unavailable or unsupported.`,
             "AI_MODEL_UNAVAILABLE",
             502,
             "model_unavailable"
           );
         }
+        if (response.status === 400 && options.responseFormat === "json_object" && !omitResponseFormat && attempt + 1 < maxAttempts && !controller.signal.aborted && (upstreamMsg.includes("response_format") || upstreamMsg.includes("json_object") || upstreamMsg.includes("unsupported") || !baseUrl.includes("api.deepseek.com"))) {
+          omitResponseFormat = true;
+          continue;
+        }
         if (response.status >= 500) {
           throw new DeepSeekClientError(
-            "DeepSeek service is temporarily unavailable. Please try again shortly.",
+            "AI service is temporarily unavailable. Please try again shortly.",
             "AI_UPSTREAM_ERROR",
             502,
             "upstream_error"
           );
         }
         throw new DeepSeekClientError(
-          "DeepSeek request could not be completed. Check your prompt inputs and try again.",
+          "AI request could not be completed. Check your prompt inputs and try again.",
           "AI_REQUEST_FAILED",
           502,
           "upstream_error"

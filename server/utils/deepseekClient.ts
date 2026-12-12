@@ -168,6 +168,7 @@ export async function createDeepSeekChatCompletion(
 
   try {
     let lastResult: DeepSeekCompletionResult | null = null;
+    let omitResponseFormat = false;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const requestBody: Record<string, unknown> = {
@@ -178,7 +179,7 @@ export async function createDeepSeekChatCompletion(
         stream: false,
       };
 
-      if (options.responseFormat === 'json_object') {
+      if (options.responseFormat === 'json_object' && !omitResponseFormat) {
         requestBody.response_format = { type: 'json_object' };
       }
 
@@ -200,7 +201,7 @@ export async function createDeepSeekChatCompletion(
 
         if (response.status === 401 || response.status === 403) {
           throw new DeepSeekClientError(
-            'DeepSeek rejected the configured API key. Verify DEEPSEEK_API_KEY on the server.',
+            'AI API key was rejected. Verify your configured API key on the server.',
             'AI_INVALID_CREDENTIALS',
             502,
             'auth_error'
@@ -209,7 +210,7 @@ export async function createDeepSeekChatCompletion(
 
         if (response.status === 402) {
           throw new DeepSeekClientError(
-            'DeepSeek API account has insufficient balance. Top up your DeepSeek balance to continue.',
+            'AI API account has insufficient balance. Top up your balance or switch to a free provider.',
             'AI_INSUFFICIENT_BALANCE',
             402,
             'insufficient_balance'
@@ -220,7 +221,7 @@ export async function createDeepSeekChatCompletion(
           const retryHeader = response.headers.get('retry-after');
           const retryAfterSeconds = retryHeader ? Number(retryHeader) || 15 : 15;
           throw new DeepSeekClientError(
-            'DeepSeek API rate limit reached. Wait a moment before retrying.',
+            'AI API rate limit reached. Wait a moment before retrying.',
             'AI_RATE_LIMITED',
             429,
             'rate_limit',
@@ -228,22 +229,38 @@ export async function createDeepSeekChatCompletion(
           );
         }
 
-        if (
+        const isModelError =
           response.status === 404 ||
           (response.status === 400 &&
-            (upstreamMsg.includes('model') || upstreamMsg.includes('not exist')))
-        ) {
+            (upstreamMsg.includes('model') || upstreamMsg.includes('not exist')));
+
+        if (isModelError) {
           throw new DeepSeekClientError(
-            `Configured DeepSeek model "${model}" is unavailable or unsupported.`,
+            `Configured AI model "${model}" is unavailable or unsupported.`,
             'AI_MODEL_UNAVAILABLE',
             502,
             'model_unavailable'
           );
         }
 
+        if (
+          response.status === 400 &&
+          options.responseFormat === 'json_object' &&
+          !omitResponseFormat &&
+          attempt + 1 < maxAttempts &&
+          !controller.signal.aborted &&
+          (upstreamMsg.includes('response_format') ||
+            upstreamMsg.includes('json_object') ||
+            upstreamMsg.includes('unsupported') ||
+            !baseUrl.includes('api.deepseek.com'))
+        ) {
+          omitResponseFormat = true;
+          continue;
+        }
+
         if (response.status >= 500) {
           throw new DeepSeekClientError(
-            'DeepSeek service is temporarily unavailable. Please try again shortly.',
+            'AI service is temporarily unavailable. Please try again shortly.',
             'AI_UPSTREAM_ERROR',
             502,
             'upstream_error'
@@ -251,7 +268,7 @@ export async function createDeepSeekChatCompletion(
         }
 
         throw new DeepSeekClientError(
-          'DeepSeek request could not be completed. Check your prompt inputs and try again.',
+          'AI request could not be completed. Check your prompt inputs and try again.',
           'AI_REQUEST_FAILED',
           502,
           'upstream_error'

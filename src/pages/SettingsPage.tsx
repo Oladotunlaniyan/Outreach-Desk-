@@ -325,7 +325,14 @@ export function SettingsPage({ onMailboxChanged }: SettingsPageProps) {
                 <Sparkles className="h-5 w-5 text-slate-400 shrink-0 mt-0.5" />
                 <div>
                   <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                    DeepSeek API (AI email generation)
+                    {settings?.deepseek?.baseUrl?.includes('freeai.com')
+                      ? 'FreeAI API (AI research & email generation)'
+                      : settings?.deepseek?.baseUrl?.includes('groq.com')
+                        ? 'Groq API (AI research & email generation)'
+                        : settings?.deepseek?.baseUrl &&
+                            !settings.deepseek.baseUrl.includes('api.deepseek.com')
+                          ? 'OpenAI-compatible AI API (research & email generation)'
+                          : 'DeepSeek API (AI research & email generation)'}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     Model:{' '}
@@ -333,7 +340,14 @@ export function SettingsPage({ onMailboxChanged }: SettingsPageProps) {
                       {settings?.deepseek?.model || 'deepseek-chat'}
                     </code>
                     <span aria-hidden="true"> · </span>
-                    <code className="font-mono">DEEPSEEK_API_KEY</code> stays strictly server-side
+                    <code className="font-mono">
+                      {settings?.deepseek?.baseUrl?.includes('freeai.com')
+                        ? 'FREEAI_API_KEY'
+                        : settings?.deepseek?.baseUrl?.includes('groq.com')
+                          ? 'GROQ_API_KEY'
+                          : 'DEEPSEEK_API_KEY'}
+                    </code>{' '}
+                    stays strictly server-side
                   </div>
                 </div>
               </div>

@@ -559,11 +559,44 @@ async function main() {
     assert.ok(stderrOutput.includes('DEEPSEEK_API_KEY'));
   });
 
-  // Verify env config still defaults to deepseek-chat
-  await runTest('10. Centralized model config defaults to deepseek-chat with bounded timeout', () => {
-    const env = getEnvConfig();
-    assert.equal(env.deepseekModel, 'deepseek-chat');
-    assert.ok(env.deepseekTimeoutMs >= 5000 && env.deepseekTimeoutMs <= 60000);
+  // Verify env config still defaults to deepseek-chat and supports FREEAI_API_KEY & GROQ_API_KEY
+  await runTest('10. Centralized model config defaults to deepseek-chat and supports FREEAI_API_KEY & GROQ_API_KEY', () => {
+    const prevFreeAi = process.env.FREEAI_API_KEY;
+    const prevGroq = process.env.GROQ_API_KEY;
+    const prevBase = process.env.DEEPSEEK_BASE_URL;
+    const prevModel = process.env.DEEPSEEK_MODEL;
+    try {
+      delete process.env.FREEAI_API_KEY;
+      delete process.env.GROQ_API_KEY;
+      delete process.env.DEEPSEEK_BASE_URL;
+      delete process.env.DEEPSEEK_MODEL;
+
+      const env = getEnvConfig();
+      assert.equal(env.deepseekModel, 'deepseek-chat');
+      assert.equal(env.deepseekBaseUrl, 'https://api.deepseek.com');
+      assert.ok(env.deepseekTimeoutMs >= 5000 && env.deepseekTimeoutMs <= 60000);
+
+      process.env.GROQ_API_KEY = 'gsk_test_key';
+      const groqEnv = getEnvConfig();
+      assert.equal(groqEnv.deepseekApiKey, 'gsk_test_key');
+      assert.equal(groqEnv.deepseekBaseUrl, 'https://api.groq.com/openai/v1');
+      assert.equal(groqEnv.deepseekModel, 'llama-3.3-70b-versatile');
+
+      process.env.FREEAI_API_KEY = 'fai_test_key';
+      const freeAiEnv = getEnvConfig();
+      assert.equal(freeAiEnv.deepseekApiKey, 'fai_test_key');
+      assert.equal(freeAiEnv.deepseekBaseUrl, 'https://www.freeai.com/api/v1');
+      assert.equal(freeAiEnv.deepseekModel, 'auto/coding:free');
+    } finally {
+      if (prevFreeAi === undefined) delete process.env.FREEAI_API_KEY;
+      else process.env.FREEAI_API_KEY = prevFreeAi;
+      if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevGroq;
+      if (prevBase === undefined) delete process.env.DEEPSEEK_BASE_URL;
+      else process.env.DEEPSEEK_BASE_URL = prevBase;
+      if (prevModel === undefined) delete process.env.DEEPSEEK_MODEL;
+      else process.env.DEEPSEEK_MODEL = prevModel;
+    }
   });
 
   console.log(`\nPhase 3C.2 test summary: ${passed}/10 test groups passed.`);

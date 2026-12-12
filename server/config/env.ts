@@ -50,8 +50,39 @@ export function getEnvConfig() {
     );
   }
 
-  const rawDeepseekBaseUrl = cleanEnv(process.env.DEEPSEEK_BASE_URL) || 'https://api.deepseek.com';
+  const freeaiApiKey = cleanEnv(process.env.FREEAI_API_KEY);
+  const groqApiKey = cleanEnv(process.env.GROQ_API_KEY);
+  const explicitDeepseekBaseUrl = cleanEnv(process.env.DEEPSEEK_BASE_URL);
+  const explicitDeepseekModel = cleanEnv(process.env.DEEPSEEK_MODEL);
+  const explicitDeepseekKey =
+    cleanEnv(process.env.DEEPSEEK_API_KEY) ||
+    cleanEnv(process.env.DEEPSEEK_KEY) ||
+    cleanEnv(process.env.DEEPSEEK_API) ||
+    cleanEnv(process.env.VITE_DEEPSEEK_API_KEY);
+
+  const useFreeAiDefaults = Boolean(freeaiApiKey && !explicitDeepseekBaseUrl);
+  const useGroqDefaults = Boolean(!useFreeAiDefaults && groqApiKey && !explicitDeepseekBaseUrl);
+  const rawDeepseekBaseUrl =
+    explicitDeepseekBaseUrl ||
+    (useFreeAiDefaults
+      ? 'https://www.freeai.com/api/v1'
+      : useGroqDefaults
+        ? 'https://api.groq.com/openai/v1'
+        : 'https://api.deepseek.com');
   const deepseekBaseUrl = rawDeepseekBaseUrl.replace(/\/+$/, '');
+  const deepseekModel =
+    explicitDeepseekModel ||
+    (useFreeAiDefaults || deepseekBaseUrl.includes('freeai.com')
+      ? 'auto/coding:free'
+      : useGroqDefaults || deepseekBaseUrl.includes('groq.com')
+        ? 'llama-3.3-70b-versatile'
+        : 'deepseek-chat');
+  const deepseekApiKey = useFreeAiDefaults
+    ? freeaiApiKey
+    : useGroqDefaults
+      ? groqApiKey
+      : explicitDeepseekKey || freeaiApiKey || groqApiKey;
+
   const rawTimeout = Number(cleanEnv(process.env.DEEPSEEK_TIMEOUT_MS));
   const deepseekTimeoutMs =
     Number.isFinite(rawTimeout) && rawTimeout >= 5000 && rawTimeout <= 60000
@@ -68,12 +99,10 @@ export function getEnvConfig() {
     mailboxEncryptionKey: cleanEnv(process.env.MAILBOX_ENCRYPTION_KEY),
     bounceWebhookSecret: cleanEnv(process.env.BOUNCE_WEBHOOK_SECRET),
     tavilyApiKey: cleanEnv(process.env.TAVILY_API_KEY),
-    deepseekApiKey:
-      cleanEnv(process.env.DEEPSEEK_API_KEY) ||
-      cleanEnv(process.env.DEEPSEEK_KEY) ||
-      cleanEnv(process.env.DEEPSEEK_API) ||
-      cleanEnv(process.env.VITE_DEEPSEEK_API_KEY),
-    deepseekModel: cleanEnv(process.env.DEEPSEEK_MODEL) || 'deepseek-chat',
+    freeaiConfigured: Boolean(freeaiApiKey),
+    groqConfigured: Boolean(groqApiKey),
+    deepseekApiKey,
+    deepseekModel,
     deepseekBaseUrl,
     deepseekTimeoutMs,
     appUrl: cleanEnv(process.env.APP_URL) || 'http://localhost:3000',
