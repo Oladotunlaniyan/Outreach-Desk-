@@ -25,6 +25,8 @@ settingsRouter.get('/overview', (_req, res) => {
       jwtSecretConfigured: env.hasPersistentJwtSecret,
     },
     tavilyConfigured: Boolean(env.tavilyApiKey),
+    youtubeConfigured: Boolean(env.youtubeApiKey),
+    researchEnrichmentMode: env.researchEnrichmentMode,
     ai: {
       provider: env.aiProvider,
       configured: Boolean(env.aiApiKey),

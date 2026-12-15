@@ -320,6 +320,7 @@ async function main() {
         location: 'Seattle, WA',
         targetRoles: ['Principal', 'Founder'],
         desiredCount: 3,
+        enrichmentMode: 'ai',
         runImmediately: false,
       });
 
@@ -463,6 +464,7 @@ async function main() {
         location: 'Austin, TX',
         targetRoles: ['Owner'],
         desiredCount: 4,
+        enrichmentMode: 'ai',
         runImmediately: false,
       });
 
@@ -1453,6 +1455,7 @@ async function main() {
         location: 'Phoenix, AZ',
         targetRoles: ['CEO', 'Founder'],
         desiredCount: 2,
+        enrichmentMode: 'ai',
         runImmediately: false,
       });
 
@@ -1576,6 +1579,7 @@ async function main() {
         location: 'Detroit, MI',
         targetRoles: ['VP Engineering'],
         desiredCount: 3,
+        enrichmentMode: 'ai',
         runImmediately: false,
       });
 
@@ -1652,6 +1656,117 @@ async function main() {
       assert.equal(completed.progress.decisionMakersFoundCount, 1);
       assert.equal(new Set(executedQueries).size, executedQueries.length, 'Top-up must never repeat identical queries');
       assert.equal(new Set(completed.prospects.map((p) => p.domain)).size, 3, 'No duplicate domain prospects');
+    } finally {
+      jobHarness.restore();
+      leadMocks.restore();
+      if (origReadyState) Object.defineProperty(mongoose.connection, 'readyState', origReadyState);
+    }
+  });
+
+  await runTest('14. Batch splitting recovers valid candidates when combined AI batch returns empty/malformed completion', async () => {
+    resetAiRateLimitForTests();
+    const origReadyState = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+    Object.defineProperty(mongoose.connection, 'readyState', { value: 0, configurable: true });
+    const jobHarness = createInMemoryResearchJobHarness();
+    const leadMocks = mockEmptyLeadsAndSuppressions();
+
+    try {
+      const created = await createLeadResearchJob({
+        industry: 'Industrial Robotics',
+        location: 'Austin, TX',
+        targetRoles: ['CEO'],
+        notes: '',
+        desiredCount: 2,
+        enrichmentMode: 'ai',
+        runImmediately: false,
+      });
+
+      const batchSizesSeen: number[] = [];
+      const completed = await runResearchJobUntilStop(created._id.toString(), {
+        skipCache: true,
+        skipUsageLogging: true,
+        sleepFn: async () => {},
+        searchWebFn: async () => [
+          {
+            title: 'Lone Star Robotics',
+            url: 'https://lonestar-robotics.test/',
+            snippet: 'Austin, TX robotics integrator',
+            query: 'Industrial Robotics Austin TX',
+          },
+          {
+            title: 'Brazos Automation',
+            url: 'https://brazos-auto.test/',
+            snippet: 'Austin, TX warehouse robotics',
+            query: 'Industrial Robotics Austin TX',
+          },
+        ],
+        fetchPageFn: async (url) => {
+          if (url === 'https://lonestar-robotics.test/') {
+            return {
+              ok: true,
+              status: 200,
+              finalUrl: url,
+              contentType: 'text/html',
+              body: '<p>Lone Star Robotics in Austin, TX. CEO Maya Patel maya@lonestar-robotics.test</p>',
+            };
+          }
+          if (url === 'https://brazos-auto.test/') {
+            return {
+              ok: true,
+              status: 200,
+              finalUrl: url,
+              contentType: 'text/html',
+              body: '<p>Brazos Automation in Austin, TX. Contact sales@brazos-auto.test</p>',
+            };
+          }
+          return { ok: false, status: 404, finalUrl: url, contentType: 'text/html', body: '' };
+        },
+        completionFn: async (opts) => {
+          const userMsg = opts.messages.find((m) => m.role === 'user')?.content || '';
+          const jsonPart = userMsg.replace(/<<<UNTRUSTED_WEB_DATA>>>|<<<END_UNTRUSTED_WEB_DATA>>>/g, '').trim();
+          const parsed = JSON.parse(jsonPart) as {
+            candidates: Array<{ candidateIndex: number; domain: string }>;
+          };
+          batchSizesSeen.push(parsed.candidates.length);
+
+          if (parsed.candidates.length > 1) {
+            throw new AiClientError(
+              'FreeAI returned an empty completion. Try adjusting your instructions and regenerating.',
+              'AI_MALFORMED_RESPONSE',
+              502,
+              'invalid_response'
+            );
+          }
+
+          const c = parsed.candidates[0];
+          return {
+            content: JSON.stringify({
+              prospects: [
+                {
+                  candidateIndex: c.candidateIndex,
+                  isRelevantBusiness: true,
+                  company: c.domain,
+                  businessSummary: `${c.domain} robotics automation`,
+                  location: 'Austin, TX',
+                  fullName: c.domain === 'lonestar-robotics.test' ? 'Maya Patel' : null,
+                  role: c.domain === 'lonestar-robotics.test' ? 'CEO' : null,
+                  email: null,
+                },
+              ],
+            }),
+            model: 'auto:free',
+            usage: { promptTokens: 40, completionTokens: 50, totalTokens: 90 },
+            finishReason: 'stop',
+            durationMs: 70,
+          };
+        },
+      });
+
+      assert.ok(completed);
+      assert.equal(completed.status, 'Completed');
+      assert.equal(completed.prospects.length, 2);
+      assert.ok(batchSizesSeen.includes(2), 'First attempted combined batch of 2');
+      assert.ok(batchSizesSeen.filter((n) => n === 1).length >= 2, 'Split into single-candidate retries');
     } finally {
       jobHarness.restore();
       leadMocks.restore();

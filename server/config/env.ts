@@ -40,6 +40,15 @@ function cleanEnv(value: string | undefined): string {
   return trimmed;
 }
 
+export type ResearchEnrichmentMode = 'deterministic' | 'hybrid' | 'ai';
+
+export function parseResearchEnrichmentMode(raw: string | undefined): ResearchEnrichmentMode {
+  const normalized = cleanEnv(raw).toLowerCase();
+  if (normalized === 'hybrid') return 'hybrid';
+  if (normalized === 'ai') return 'ai';
+  return 'deterministic';
+}
+
 export function getEnvConfig() {
   const jwtSecret = cleanEnv(process.env.JWT_SECRET);
   const nodeEnv = cleanEnv(process.env.NODE_ENV) || 'development';
@@ -81,6 +90,12 @@ export function getEnvConfig() {
       ? Math.round(rawTimeout)
       : 25000;
 
+  const rawMaxPages = Number(cleanEnv(process.env.RESEARCH_CRAWL_MAX_PAGES));
+  const researchCrawlMaxPages =
+    Number.isFinite(rawMaxPages) && rawMaxPages >= 3 && rawMaxPages <= 10
+      ? Math.round(rawMaxPages)
+      : 7;
+
   return {
     nodeEnv,
     port: Number(cleanEnv(process.env.PORT)) || 3000,
@@ -91,8 +106,12 @@ export function getEnvConfig() {
     mailboxEncryptionKey: cleanEnv(process.env.MAILBOX_ENCRYPTION_KEY),
     bounceWebhookSecret: cleanEnv(process.env.BOUNCE_WEBHOOK_SECRET),
     tavilyApiKey: cleanEnv(process.env.TAVILY_API_KEY),
+    youtubeApiKey: cleanEnv(process.env.YOUTUBE_API_KEY),
+    researchEnrichmentMode: parseResearchEnrichmentMode(process.env.RESEARCH_ENRICHMENT_MODE),
+    researchCrawlMaxPages,
     freeaiConfigured: Boolean(freeaiApiKey),
     groqConfigured: Boolean(groqApiKey),
+    groqApiKey,
     aiProvider,
     aiApiKey,
     aiModel,

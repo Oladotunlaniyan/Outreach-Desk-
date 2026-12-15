@@ -1,4 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { getEnvConfig } from '../config/env.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import {
   checkAiRateLimit,
@@ -67,12 +68,15 @@ function handleAiError(res: Response, err: unknown): void {
 aiRouter.get('/status', async (req, res) => {
   const probe = req.query.probe === 'true';
   try {
+    const env = getEnvConfig();
     const [status, usageToday] = await Promise.all([
       getAiStatus({ probe }),
       getAiUsageSummary().catch(() => null),
     ]);
     res.json({
       ...status,
+      researchEnrichmentMode: env.researchEnrichmentMode,
+      youtubeConfigured: Boolean(env.youtubeApiKey),
       usageToday,
     });
   } catch (err) {

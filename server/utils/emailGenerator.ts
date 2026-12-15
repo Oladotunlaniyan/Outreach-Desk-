@@ -1145,40 +1145,66 @@ async function executeStructuredCompletion<T>(
   const env = getEnvConfig();
 
   try {
-    const result = await completionFn({
-      messages,
-      temperature: options.temperature ?? 0.75,
-      maxTokens: options.maxTokens ?? 1200,
-      responseFormat: 'json_object',
-      signal: deps.signal,
-    });
+    let lastMalformedErr: AiClientError | null = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = await completionFn({
+        messages,
+        temperature: options.temperature ?? 0.75,
+        maxTokens: options.maxTokens ?? 1200,
+        responseFormat: 'json_object',
+        signal: deps.signal,
+      });
 
-    const rawJson = parseJsonFromModelContent(result.content);
-    const validated = outputSchema.safeParse(rawJson);
-    if (!validated.success) {
-      throw new AiClientError(
+      try {
+        const rawJson = parseJsonFromModelContent(result.content);
+        const validated = outputSchema.safeParse(rawJson);
+        if (!validated.success) {
+          throw new AiClientError(
+            'AI response did not match the expected structured email schema.',
+            'AI_MALFORMED_RESPONSE',
+            502,
+            'invalid_response'
+          );
+        }
+
+        if (!deps.skipUsageLogging) {
+          await recordAiUsageLog({
+            provider: env.aiProvider,
+            generationType,
+            modelUsed: result.model,
+            inputTokens: result.usage.promptTokens,
+            outputTokens: result.usage.completionTokens,
+            totalTokens: result.usage.totalTokens,
+            status: 'success',
+            errorCategory: 'none',
+            durationMs: result.durationMs,
+          });
+        }
+
+        return { parsed: validated.data, result };
+      } catch (parseErr) {
+        if (
+          parseErr instanceof AiClientError &&
+          parseErr.code === 'AI_MALFORMED_RESPONSE' &&
+          attempt === 0 &&
+          !deps.signal?.aborted
+        ) {
+          lastMalformedErr = parseErr;
+          continue;
+        }
+        throw parseErr;
+      }
+    }
+
+    throw (
+      lastMalformedErr ||
+      new AiClientError(
         'AI response did not match the expected structured email schema.',
         'AI_MALFORMED_RESPONSE',
         502,
         'invalid_response'
-      );
-    }
-
-    if (!deps.skipUsageLogging) {
-      await recordAiUsageLog({
-        provider: env.aiProvider,
-        generationType,
-        modelUsed: result.model,
-        inputTokens: result.usage.promptTokens,
-        outputTokens: result.usage.completionTokens,
-        totalTokens: result.usage.totalTokens,
-        status: 'success',
-        errorCategory: 'none',
-        durationMs: result.durationMs,
-      });
-    }
-
-    return { parsed: validated.data, result };
+      )
+    );
   } catch (err) {
     const durationMs = Date.now() - startedAt;
     if (!deps.skipUsageLogging) {

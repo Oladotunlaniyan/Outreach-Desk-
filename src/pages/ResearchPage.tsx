@@ -21,11 +21,13 @@ import type {
   AiEmailLength,
   AiStatusResponse,
   AiWritingTone,
+  DiscoveryCategory,
   EmailConfidenceLevel,
   EvidenceConfidenceTier,
   FieldEvidenceStatus,
   MailboxItem,
   MailboxesListResponse,
+  ResearchEnrichmentMode,
   ResearchGenerateEmailsResponse,
   ResearchImportResponse,
   ResearchJobItem,
@@ -195,6 +197,8 @@ export function ResearchPage({
   const [location, setLocation] = useState('');
   const [rolesInput, setRolesInput] = useState('Founder, Owner, CEO');
   const [desiredCount, setDesiredCount] = useState(10);
+  const [category, setCategory] = useState<DiscoveryCategory>('businesses');
+  const [enrichmentMode, setEnrichmentMode] = useState<'' | ResearchEnrichmentMode>('');
   const [notes, setNotes] = useState('');
   const [startingJob, setStartingJob] = useState(false);
 
@@ -362,21 +366,26 @@ export function ResearchPage({
 
     setStartingJob(true);
     try {
+      const payload: Record<string, unknown> = {
+        industry: industry.trim(),
+        location: location.trim(),
+        targetRoles: rolesInput.trim(),
+        desiredCount,
+        category,
+        notes: notes.trim(),
+      };
+      if (enrichmentMode) {
+        payload.enrichmentMode = enrichmentMode;
+      }
       const res = await apiFetch<ResearchJobResponse>('/api/research/jobs', {
         method: 'POST',
-        body: JSON.stringify({
-          industry: industry.trim(),
-          location: location.trim(),
-          targetRoles: rolesInput.trim(),
-          desiredCount,
-          notes: notes.trim(),
-        }),
+        body: JSON.stringify(payload),
       });
       replaceJobInState(res.job);
       setSelectedJobId(res.job.id);
-      setFeedback('AI lead research started. Results appear batch-by-batch below.');
+      setFeedback('Lead research started. Results appear batch-by-batch below.');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to start AI lead research.');
+      setError(err instanceof ApiError ? err.message : 'Failed to start lead research.');
     } finally {
       setStartingJob(false);
     }
@@ -618,11 +627,12 @@ export function ResearchPage({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
-            AI Lead Research
+            Lead Research
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Discover real businesses via live web search, verify published contact emails, draft
-            first-touch emails with Sender Intelligence, and approve before importing.
+            Discover real businesses, creators, and decision-makers via multi-source search &
+            deterministic website extraction, verify email syntax & DNS/MX records, and approve
+            before importing.
           </p>
         </div>
 
@@ -640,20 +650,22 @@ export function ResearchPage({
       {/* Environment Readiness Notices */}
       {aiStatus && !aiStatus.configured && (
         <div
-          role="alert"
-          className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-white dark:bg-slate-900 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+          role="status"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
         >
-          <div className="flex items-start gap-2.5 text-sm text-amber-800 dark:text-amber-300">
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+          <div className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300">
+            <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
             <span>
-              AI API key is not configured. Add <code>FREEAI_API_KEY</code> in Settings /
-              environment before running AI Lead Research or drafting emails.
+              Deterministic Lead Research runs without an AI API key (server default:{' '}
+              <code>{aiStatus.researchEnrichmentMode || 'deterministic'}</code>). Add{' '}
+              <code>FREEAI_API_KEY</code> or <code>GROQ_API_KEY</code> in Settings only if you
+              want Hybrid/AI fallback enrichment or AI email drafting.
             </span>
           </div>
           <button
             type="button"
             onClick={onNavigateToSettings}
-            className="rounded-lg border border-amber-300 dark:border-amber-800 px-3 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950/40 shrink-0"
+            className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
           >
             Open Settings
           </button>
@@ -845,6 +857,49 @@ export function ResearchPage({
               </div>
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label
+                  htmlFor="research-category"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Discovery Category
+                </label>
+                <select
+                  id="research-category"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as DiscoveryCategory)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                >
+                  <option value="businesses">Businesses &amp; Agencies</option>
+                  <option value="creators">Creators (YouTube &amp; Web)</option>
+                  <option value="individuals">Individuals &amp; Consultants</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="research-mode"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Enrichment Mode
+                </label>
+                <select
+                  id="research-mode"
+                  value={enrichmentMode}
+                  onChange={(e) => setEnrichmentMode(e.target.value as '' | ResearchEnrichmentMode)}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                >
+                  <option value="">
+                    Server default ({aiStatus?.researchEnrichmentMode || 'deterministic'})
+                  </option>
+                  <option value="deterministic">Deterministic only (No AI calls)</option>
+                  <option value="hybrid">Hybrid (Deterministic + AI fallback)</option>
+                  <option value="ai">AI enrichment mode</option>
+                </select>
+              </div>
+            </div>
+
             <div>
               <label
                 htmlFor="research-notes"
@@ -864,7 +919,8 @@ export function ResearchPage({
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Runs in resilient batches of 3, caches pages, and never guesses email addresses.
+                Runs deterministic structured extraction, caches crawled pages, checks MX/DNS, and
+                never guesses emails.
               </p>
               <button
                 type="submit"
@@ -872,7 +928,7 @@ export function ResearchPage({
                 className="inline-flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-4 py-2 text-sm font-medium transition-colors min-h-[40px]"
               >
                 <Search className="h-4 w-4" />
-                <span>{startingJob ? 'Starting...' : 'Start AI Research'}</span>
+                <span>{startingJob ? 'Starting...' : 'Start Lead Research'}</span>
               </button>
             </div>
           </form>
@@ -962,6 +1018,10 @@ export function ResearchPage({
                     )}`}
                   >
                     {activeJob.status}
+                  </span>
+                  <span className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                    {activeJob.query.enrichmentMode || 'deterministic'} ·{' '}
+                    {activeJob.query.category || 'businesses'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -1373,15 +1433,91 @@ export function ResearchPage({
                                 </a>
                               )}
 
+                              {safeHttpUrl(prospect.socialLinks?.youtube || prospect.channelMeta?.channelUrl) && (
+                                <a
+                                  href={
+                                    safeHttpUrl(
+                                      prospect.socialLinks?.youtube || prospect.channelMeta?.channelUrl
+                                    )!
+                                  }
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                                >
+                                  <span>
+                                    YouTube
+                                    {typeof prospect.channelMeta?.subscriberCount === 'number'
+                                      ? ` (${prospect.channelMeta.subscriberCount.toLocaleString()} subs)`
+                                      : ''}
+                                  </span>
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+
+                              {safeHttpUrl(prospect.socialLinks?.twitter) && (
+                                <a
+                                  href={safeHttpUrl(prospect.socialLinks?.twitter)!}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                                >
+                                  <span>X</span>
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+
+                              {safeHttpUrl(prospect.socialLinks?.github) && (
+                                <a
+                                  href={safeHttpUrl(prospect.socialLinks?.github)!}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                                >
+                                  <span>GitHub</span>
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+
                               <span className="font-mono text-slate-900 dark:text-slate-100">
                                 {prospect.email || '—'}
                               </span>
+
+                              {prospect.phone && (
+                                <span className="font-mono text-slate-600 dark:text-slate-300">
+                                  {prospect.phone}
+                                </span>
+                              )}
 
                               <span
                                 className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${badge.classes}`}
                               >
                                 {badge.label}
                               </span>
+
+                              {prospect.emailVerification && prospect.email && (
+                                <span
+                                  title={prospect.emailVerification.note}
+                                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                                    prospect.emailVerification.hasMx &&
+                                    !prospect.emailVerification.isDisposable &&
+                                    prospect.emailVerification.syntaxValid
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900'
+                                      : prospect.emailVerification.status === 'invalid' ||
+                                          prospect.emailVerification.isDisposable
+                                        ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900'
+                                        : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+                                  }`}
+                                >
+                                  {prospect.emailVerification.isDisposable
+                                    ? 'Disposable domain'
+                                    : prospect.emailVerification.hasMx
+                                      ? 'MX verified'
+                                      : prospect.emailVerification.dnsStatus === 'nxdomain' ||
+                                          prospect.emailVerification.dnsStatus === 'invalid_syntax'
+                                        ? 'Invalid DNS/syntax'
+                                        : 'DNS unverified'}
+                                </span>
+                              )}
                             </div>
                           )}
 
@@ -1406,20 +1542,37 @@ export function ResearchPage({
 
                             {prospect.fieldEvidence && (
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
-                                <span>
-                                  Name: {fieldEvidenceLabel(prospect.fieldEvidence.fullName.status)}
+                                <span title={prospect.fieldEvidence.fullName.extractionMethod || ''}>
+                                  Name:{' '}
+                                  {prospect.fieldEvidence.fullName.registryStatus ||
+                                    fieldEvidenceLabel(prospect.fieldEvidence.fullName.status)}
                                 </span>
-                                <span>
-                                  Title: {fieldEvidenceLabel(prospect.fieldEvidence.role.status)}
+                                <span title={prospect.fieldEvidence.role.extractionMethod || ''}>
+                                  Title:{' '}
+                                  {prospect.fieldEvidence.role.registryStatus ||
+                                    fieldEvidenceLabel(prospect.fieldEvidence.role.status)}
                                 </span>
-                                <span>
+                                <span title={prospect.fieldEvidence.location.extractionMethod || ''}>
                                   Location:{' '}
-                                  {fieldEvidenceLabel(prospect.fieldEvidence.location.status)}
+                                  {prospect.fieldEvidence.location.registryStatus ||
+                                    fieldEvidenceLabel(prospect.fieldEvidence.location.status)}
                                 </span>
-                                <span>
+                                <span
+                                  title={
+                                    prospect.fieldEvidence.businessSummary.extractionMethod || ''
+                                  }
+                                >
                                   Summary:{' '}
-                                  {fieldEvidenceLabel(prospect.fieldEvidence.businessSummary.status)}
+                                  {prospect.fieldEvidence.businessSummary.registryStatus ||
+                                    fieldEvidenceLabel(
+                                      prospect.fieldEvidence.businessSummary.status
+                                    )}
                                 </span>
+                                {prospect.sourceAdapter && (
+                                  <span className="font-mono text-slate-400 dark:text-slate-500">
+                                    via {prospect.sourceAdapter}
+                                  </span>
+                                )}
                               </div>
                             )}
 

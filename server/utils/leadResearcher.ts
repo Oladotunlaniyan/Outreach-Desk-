@@ -3,18 +3,22 @@ import { tavily, TavilyKeylessLimitError, TavilyRequestError } from '@tavily/cor
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { getDatabaseStatus } from '../config/db.ts';
-import { getEnvConfig } from '../config/env.ts';
+import { getEnvConfig, type ResearchEnrichmentMode } from '../config/env.ts';
 import {
   Campaign,
   Lead,
   LeadResearchJob,
   Mailbox,
   ResearchCache,
+  type DiscoveryCategory,
   type EmailConfidenceLevel,
   type EvidenceConfidenceTier,
   type FieldEvidenceEntry,
+  type FieldEvidenceStatus,
   type LeadResearchJobDocument,
+  type ProspectEmailVerification,
   type ProspectFieldEvidence,
+  type ProspectSocialLinks,
   type RelevanceBreakdown,
   type ResearchCandidateEntry,
   type ResearchProspectSubdoc,
@@ -44,6 +48,32 @@ import {
   type SafeHttpFetchOptions,
   type SafeHttpFetchResult,
 } from './webFetchSecurity.ts';
+import {
+  verifyEmailDeterministically,
+  type DeterministicEmailVerificationResult,
+  type EmailVerifierDeps,
+} from './research/emailVerifier.ts';
+import {
+  buildFieldEvidenceFromRegistry,
+  createEmptyExtractionRegistry,
+  createExtractedField,
+  mergeRegistryField,
+  type ExtractedFieldStatus,
+  type ProspectExtractionRegistry,
+} from './research/extractionRegistry.ts';
+import {
+  runDeterministicCandidateEnrichment,
+  type CrawledPagePayload,
+  type DeterministicCandidateEnrichment,
+} from './research/extractors.ts';
+import {
+  DISCOVERY_CATEGORIES,
+  mapWebHitToDiscoveryCandidate,
+  publicDirectoryAdapter,
+  publicWebsiteAdapter,
+  youtubeDiscoveryAdapter,
+  type DiscoveryCandidate,
+} from './research/sourceAdapters.ts';
 
 /* -------------------------------------------------------------------------- */
 /*  Schemas & Types                                                           */
@@ -64,6 +94,8 @@ export const createResearchJobSchema = z.object({
     .refine((roles) => roles.length >= 1, 'Enter at least one target decision-maker role.'),
   desiredCount: z.coerce.number().int().min(1).max(30).default(10),
   notes: z.string().trim().max(400).optional().default(''),
+  enrichmentMode: z.enum(['deterministic', 'hybrid', 'ai']).optional(),
+  category: z.enum(DISCOVERY_CATEGORIES).optional().default('businesses'),
   runImmediately: z.boolean().optional().default(true),
 });
 
@@ -130,6 +162,8 @@ export interface CrawledPageSummary {
   url: string;
   title: string;
   text: string;
+  rawHtml?: string;
+  rawVisibleText?: string;
 }
 
 export interface CrawledSiteSummary {
@@ -153,6 +187,10 @@ export interface LeadResearchDeps {
   ) => Promise<WebSearchHit[]>;
   fetchPageFn?: (url: string, options?: SafeHttpFetchOptions) => Promise<SafeHttpFetchResult>;
   completionFn?: (options: AiCompletionOptions) => Promise<AiCompletionResult>;
+  youtubeFetchFn?: typeof fetch;
+  youtubeApiKey?: string;
+  emailVerifierDeps?: EmailVerifierDeps;
+  enrichmentMode?: ResearchEnrichmentMode;
   sleepFn?: (ms: number) => Promise<void>;
   skipCache?: boolean;
   skipUsageLogging?: boolean;
@@ -507,6 +545,10 @@ const COMMON_PROSPECT_PATHS = [
   '/our-team',
   '/team',
   '/people',
+  '/services',
+  '/solutions',
+  '/author',
+  '/profile',
 ];
 
 const LOW_VALUE_PATH_PATTERN =
@@ -552,12 +594,12 @@ function extractSameOriginContactLinks(html: string, baseUrl: string, maxLinks =
     const combined = `${pathAndQuery} ${anchorText}`;
 
     let score = 0;
-    if (/\b(contact|contact-us|get-in-touch|reach-us)\b/.test(combined)) score += 12;
-    if (/\b(team|leadership|founders|people|staff|management|our-team|executives|partners)\b/.test(combined)) {
+    if (/\b(contact|contact-us|get-in-touch|reach-us|inquiry)\b/.test(combined)) score += 12;
+    if (/\b(team|leadership|founders|people|staff|management|our-team|executives|partners|author|profile)\b/.test(combined)) {
       score += 10;
     }
     if (/\b(about|about-us|company|who-we-are|overview)\b/.test(combined)) score += 7;
-    if (/\b(services|solutions|practice|locations|offices)\b/.test(combined)) score += 3;
+    if (/\b(services|solutions|practice|locations|offices)\b/.test(combined)) score += 5;
 
     if (score > 0) {
       seen.add(urlKey);
@@ -956,14 +998,22 @@ export async function crawlCandidateWebsite(
     if (!pageTitle && extracted.title) {
       pageTitle = extracted.title;
     }
-    const pageSnippet = extracted.text.slice(0, 1400);
-    if (pageSnippet) {
+    const pageSnippet = extracted.text.slice(0, 1800);
+    const hasStructuredOrContactSignals =
+      pageSnippet.length > 0 ||
+      /<script[^>]*ld\+json|mailto:|tel:|<meta\b/i.test(res.body);
+
+    if (hasStructuredOrContactSignals) {
       pages.push({
         url: res.finalUrl,
         title: extracted.title || domain,
         text: pageSnippet,
+        rawHtml: res.body.slice(0, 60_000),
+        rawVisibleText: extracted.rawVisibleText.slice(0, 8_000),
       });
-      textParts.push(`[Page: ${res.finalUrl}]\n${pageSnippet}`);
+      if (pageSnippet) {
+        textParts.push(`[Page: ${res.finalUrl}]\n${pageSnippet}`);
+      }
     }
 
     for (const ev of extractEmailsFromHtmlAndText(
@@ -998,14 +1048,14 @@ export async function crawlCandidateWebsite(
   }
 
   // 2. Discover internal links dynamically + probe standard paths (total budget 5-8 pages per company)
+  const MAX_TOTAL_PAGES = getEnvConfig().researchCrawlMaxPages;
   const baseForLinks = crawledUrls[0] || rootUrl;
-  const subLinks = extractSameOriginContactLinks(homeHtml, baseForLinks, 7);
+  const subLinks = extractSameOriginContactLinks(homeHtml, baseForLinks, MAX_TOTAL_PAGES);
   const filteredSubLinks = subLinks.filter(
     (u) => !crawledKeySet.has(normalizeCrawlUrlKey(u))
   );
 
   // 3. Controlled concurrency (3) with per-page timeouts, size limits, and fault isolation
-  const MAX_TOTAL_PAGES = 7;
   const fetchedSubResults: SafeHttpFetchResult[] = [];
   await runWithConcurrency(filteredSubLinks, 3, async (subUrl) => {
     if (signal?.aborted) return;
@@ -1176,17 +1226,21 @@ async function callAiWithFreeTierResilience(
         }
 
         const retrySecs = err.retryAfterSeconds ?? 5;
+        const canRetryInvalid = err.category === 'invalid_response' && attempt === 0;
         if (
-          (err.category === 'rate_limit' ||
-            err.category === 'timeout' ||
-            err.category === 'upstream_error') &&
-          attempt < maxRetries &&
-          retrySecs <= 12
+          (canRetryInvalid ||
+            ((err.category === 'rate_limit' ||
+              err.category === 'timeout' ||
+              err.category === 'upstream_error') &&
+              retrySecs <= 12)) &&
+          attempt < maxRetries
         ) {
           const backoffMs =
             err.category === 'rate_limit'
               ? Math.min(12000, Math.max(2000, retrySecs * 1000))
-              : 2000 * (attempt + 1);
+              : canRetryInvalid
+                ? 1000
+                : 2000 * (attempt + 1);
           await sleepFn(backoffMs);
           continue;
         }
@@ -1893,22 +1947,11 @@ export function computeDeterministicRelevance(params: {
   return { score, breakdown };
 }
 
-async function structureBatchWithAi(
+async function extractValidatedBatchProspects(
   job: LeadResearchJobDocument,
-  evidenceBatch: PreparedCandidateEvidence[],
+  usable: PreparedCandidateEvidence[],
   deps: LeadResearchDeps
 ): Promise<Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>[]> {
-  const usable = evidenceBatch.filter((ev) => {
-    const crawlLen = (ev.crawl?.extractedText || '').trim().length;
-    const snippetLen = (ev.candidate.snippet || '').trim().length;
-    const hasContactSignals =
-      (ev.crawl?.verbatimEmails?.length || 0) > 0 || ev.snippetEmails.length > 0;
-    return crawlLen >= 20 || snippetLen >= 15 || hasContactSignals;
-  });
-  if (usable.length === 0) {
-    return [];
-  }
-
   const promptPayload = {
     criteria: {
       industry: job.query.industry,
@@ -1930,7 +1973,7 @@ async function structureBatchWithAi(
       })),
       snippetEmailsFound: ev.snippetEmails,
       linkedinProfileUrlsFound: ev.crawl?.linkedinUrls || [],
-      crawledPageExcerpts: (ev.crawl?.extractedText || '').slice(0, 3400),
+      crawledPageExcerpts: (ev.crawl?.extractedText || '').slice(0, 2600),
     })),
   };
 
@@ -1972,7 +2015,7 @@ CRITICAL ANTI-FABRICATION RULES:
         },
       ],
       temperature: 0.1,
-      maxTokens: 1800,
+      maxTokens: 2400,
       responseFormat: 'json_object',
     },
     'lead_research',
@@ -2009,46 +2052,93 @@ CRITICAL ANTI-FABRICATION RULES:
     if (!ev) continue;
 
     const emailInfo = buildVerifiedEmailRecord(item.email || '', ev);
+    const verifiedEmailCheck = await verifyEmailDeterministically(emailInfo.email, {
+      sourceKind:
+        emailInfo.emailConfidence === 'verified_published' ||
+        emailInfo.emailConfidence === 'published_generic'
+          ? 'published_page'
+          : emailInfo.emailConfidence === 'inferred_unverified'
+            ? 'snippet'
+            : 'none',
+      deps: deps.emailVerifierDeps,
+    });
+
+    const finalEmail =
+      verifiedEmailCheck.status === 'invalid' ? '' : emailInfo.email;
+    const finalEmailConfidence: EmailConfidenceLevel =
+      verifiedEmailCheck.status === 'invalid' ? 'not_found' : emailInfo.emailConfidence;
+    const finalEmailEvidence =
+      verifiedEmailCheck.status === 'invalid'
+        ? {
+            foundOnUrl: '',
+            contactType: 'none' as const,
+            verificationNote: verifiedEmailCheck.note,
+          }
+        : {
+            ...emailInfo.emailEvidence,
+            verificationNote: verifiedEmailCheck.note || emailInfo.emailEvidence.verificationNote,
+          };
+
     const verifiedName = verifyPersonNameEvidence(item.fullName || '', ev);
     const verifiedRole = verifyRoleEvidence(item.role || '', ev);
     const verifiedLinkedIn = verifyLinkedInEvidence(item.linkedinUrl || '', ev);
     const verifiedLocation = verifyLocationEvidence(item.location || '', ev);
     const verifiedSummary = verifySummaryEvidence(item.businessSummary || '', ev);
 
+    const detExtras = runDeterministicCandidateEnrichment({
+      pages: (ev.crawl?.pages || []) as CrawledPagePayload[],
+      fallbackCompany: ev.candidate.company || ev.candidate.domain,
+      fallbackWebsite: ev.crawl?.website || ev.candidate.website,
+      baseDomain: ev.candidate.domain,
+      query: job.query,
+      snippet: ev.candidate.snippet,
+      searchSourceUrl: ev.candidate.searchSourceUrl,
+    });
+
+    const now = new Date();
     const emailFieldStatus: FieldEvidenceEntry =
-      emailInfo.emailConfidence === 'verified_published' ||
-      emailInfo.emailConfidence === 'published_generic'
+      finalEmailConfidence === 'verified_published' ||
+      finalEmailConfidence === 'published_generic'
         ? {
             status: 'published',
-            sourceUrl: emailInfo.emailEvidence.foundOnUrl,
-            note: emailInfo.emailEvidence.verificationNote,
+            registryStatus: 'verified_published',
+            sourceUrl: finalEmailEvidence.foundOnUrl,
+            extractionMethod: 'ai_verified_verbatim_email',
+            extractedAt: now,
+            note: finalEmailEvidence.verificationNote,
           }
-        : emailInfo.emailConfidence === 'inferred_unverified'
+        : finalEmailConfidence === 'inferred_unverified'
           ? {
               status: 'search_result',
-              sourceUrl: emailInfo.emailEvidence.foundOnUrl,
-              note: emailInfo.emailEvidence.verificationNote,
+              registryStatus: 'snippet',
+              sourceUrl: finalEmailEvidence.foundOnUrl,
+              extractionMethod: 'snippet_email',
+              extractedAt: now,
+              note: finalEmailEvidence.verificationNote,
             }
           : {
               status: 'not_found',
+              registryStatus: 'not_found',
               sourceUrl: '',
-              note: emailInfo.emailEvidence.verificationNote,
+              extractionMethod: '',
+              extractedAt: now,
+              note: finalEmailEvidence.verificationNote,
             };
 
     const fieldEvidence: ProspectFieldEvidence = {
-      fullName: verifiedName.evidence,
-      role: verifiedRole.evidence,
+      fullName: { ...verifiedName.evidence, extractedAt: now },
+      role: { ...verifiedRole.evidence, extractedAt: now },
       email: emailFieldStatus,
-      linkedinUrl: verifiedLinkedIn.evidence,
-      businessSummary: verifiedSummary.evidence,
-      location: verifiedLocation.evidence,
+      linkedinUrl: { ...verifiedLinkedIn.evidence, extractedAt: now },
+      businessSummary: { ...verifiedSummary.evidence, extractedAt: now },
+      location: { ...verifiedLocation.evidence, extractedAt: now },
     };
 
     const companyName = item.company || ev.candidate.company || ev.candidate.domain;
     const { firstName, lastName } = splitNameParts(verifiedName.value);
     const evidenceConfidence = computeEvidenceConfidence(
       fieldEvidence,
-      emailInfo.emailConfidence
+      finalEmailConfidence
     );
     const relevance = computeDeterministicRelevance({
       query: job.query,
@@ -2057,9 +2147,26 @@ CRITICAL ANTI-FABRICATION RULES:
       groundedLocation: verifiedLocation.value,
       fullName: verifiedName.value,
       role: verifiedRole.value,
-      emailConfidence: emailInfo.emailConfidence,
+      emailConfidence: finalEmailConfidence,
       ev,
     });
+
+    const emailVerification: ProspectEmailVerification = {
+      status: verifiedEmailCheck.status,
+      domain: verifiedEmailCheck.domain,
+      syntaxValid: verifiedEmailCheck.syntaxValid,
+      isDisposable: verifiedEmailCheck.isDisposable,
+      isRoleBased: verifiedEmailCheck.isRoleBased,
+      dnsStatus: verifiedEmailCheck.dnsStatus,
+      hasMx: verifiedEmailCheck.hasMx,
+      mxHosts: verifiedEmailCheck.mxHosts,
+      note: verifiedEmailCheck.note,
+    };
+
+    const socialLinks: ProspectSocialLinks = {
+      ...detExtras.contacts.socialLinks,
+      ...(verifiedLinkedIn.value ? { linkedin: verifiedLinkedIn.value } : {}),
+    };
 
     extracted.push({
       company: companyName,
@@ -2072,20 +2179,649 @@ CRITICAL ANTI-FABRICATION RULES:
       firstName,
       lastName,
       role: verifiedRole.value,
-      email: emailInfo.email,
-      emailConfidence: emailInfo.emailConfidence,
-      emailEvidence: emailInfo.emailEvidence,
+      email: finalEmail,
+      phone: detExtras.preferredPhone?.phone || '',
+      emailConfidence: finalEmailConfidence,
+      emailEvidence: finalEmailEvidence,
+      emailVerification,
       fieldEvidence,
       evidenceConfidence,
       relevanceScore: relevance.score,
       relevanceBreakdown: relevance.breakdown,
       sourceUrls: ev.allSourceUrls,
       linkedinUrl: verifiedLinkedIn.value,
+      socialLinks,
+      sourceAdapter: ev.candidate.sourceAdapter || 'web_search',
+      enrichmentModeUsed: 'ai',
+      ...(ev.candidate.channelMeta ? { channelMeta: ev.candidate.channelMeta } : {}),
       relevanceNotes: item.relevanceNotes || '',
     });
   }
 
   return extracted;
+}
+
+async function structureBatchWithAi(
+  job: LeadResearchJobDocument,
+  evidenceBatch: PreparedCandidateEvidence[],
+  deps: LeadResearchDeps
+): Promise<Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>[]> {
+  const usable = evidenceBatch.filter((ev) => {
+    const crawlLen = (ev.crawl?.extractedText || '').trim().length;
+    const snippetLen = (ev.candidate.snippet || '').trim().length;
+    const hasContactSignals =
+      (ev.crawl?.verbatimEmails?.length || 0) > 0 || ev.snippetEmails.length > 0;
+    return crawlLen >= 20 || snippetLen >= 15 || hasContactSignals;
+  });
+  if (usable.length === 0) {
+    return [];
+  }
+
+  try {
+    return await extractValidatedBatchProspects(job, usable, deps);
+  } catch (err) {
+    if (
+      err instanceof ResearchBatchPauseError &&
+      err.code === 'AI_MALFORMED_RESPONSE' &&
+      usable.length > 1
+    ) {
+      const splitExtracted: Omit<
+        ResearchProspectSubdoc,
+        '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'
+      >[] = [];
+      let succeededCount = 0;
+      let lastMalformedErr: ResearchBatchPauseError = err;
+
+      for (const single of usable) {
+        try {
+          const singleOut = await extractValidatedBatchProspects(job, [single], deps);
+          succeededCount += 1;
+          splitExtracted.push(...singleOut);
+        } catch (singleErr) {
+          if (
+            singleErr instanceof ResearchBatchPauseError &&
+            singleErr.code === 'AI_MALFORMED_RESPONSE'
+          ) {
+            lastMalformedErr = singleErr;
+            continue;
+          }
+          throw singleErr;
+        }
+      }
+
+      if (succeededCount > 0) {
+        return splitExtracted;
+      }
+      throw lastMalformedErr;
+    }
+    throw err;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Deterministic & Hybrid Enrichment Pipelines                               */
+/* -------------------------------------------------------------------------- */
+
+function isFieldDeterministic(status: FieldEvidenceStatus | undefined): boolean {
+  return status === 'published';
+}
+
+function buildDeterministicCandidatePages(ev: PreparedCandidateEvidence): CrawledPagePayload[] {
+  if (ev.crawl?.pages && ev.crawl.pages.length > 0) {
+    return ev.crawl.pages.map((p) => ({
+      url: p.url,
+      title: p.title,
+      text: p.text,
+      rawHtml: p.rawHtml,
+      rawVisibleText: p.rawVisibleText,
+    }));
+  }
+  if (ev.crawl?.extractedText) {
+    return [
+      {
+        url: ev.crawl.website || ev.candidate.website,
+        title: ev.crawl.pageTitle || ev.candidate.company,
+        text: ev.crawl.extractedText,
+      },
+    ];
+  }
+  return [];
+}
+
+async function resolveDeterministicEmailWithVerification(
+  det: DeterministicCandidateEnrichment,
+  ev: PreparedCandidateEvidence,
+  seenEmails: Set<string>,
+  emailVerifierDeps?: EmailVerifierDeps
+): Promise<{
+  email: string;
+  emailConfidence: EmailConfidenceLevel;
+  emailEvidence: ResearchProspectSubdoc['emailEvidence'];
+  emailVerification: ProspectEmailVerification;
+  registryEmailStatus: ExtractedFieldStatus;
+  registryMethod: string;
+  foundOnUrl: string;
+}> {
+  const candidatesToTry: Array<{
+    email: string;
+    foundOnUrl: string;
+    sourceKind: 'published_page' | 'structured_data' | 'snippet';
+    method: string;
+    isRole: boolean;
+  }> = [];
+
+  for (const ce of det.contacts.emails) {
+    candidatesToTry.push({
+      email: ce.email,
+      foundOnUrl: ce.foundOnUrl,
+      sourceKind: ce.extractionMethod.startsWith('json_ld') ? 'structured_data' : 'published_page',
+      method: ce.extractionMethod,
+      isRole: ce.contactType === 'role_based',
+    });
+  }
+
+  for (const ce of ev.crawl?.verbatimEmails || []) {
+    if (!candidatesToTry.some((c) => c.email === ce.email)) {
+      candidatesToTry.push({
+        email: ce.email,
+        foundOnUrl: ce.foundOnUrl,
+        sourceKind: 'published_page',
+        method: 'crawled_verbatim_email',
+        isRole: ce.contactType === 'role_based',
+      });
+    }
+  }
+
+  for (const descEmail of ev.candidate.channelMeta?.descriptionEmails || []) {
+    if (!candidatesToTry.some((c) => c.email === descEmail)) {
+      candidatesToTry.push({
+        email: descEmail,
+        foundOnUrl: ev.candidate.channelMeta?.channelUrl || ev.candidate.searchSourceUrl,
+        sourceKind: 'snippet',
+        method: 'youtube_channel_description',
+        isRole: isRoleBasedEmail(descEmail),
+      });
+    }
+  }
+
+  for (const se of ev.snippetEmails) {
+    if (!candidatesToTry.some((c) => c.email === se)) {
+      candidatesToTry.push({
+        email: se,
+        foundOnUrl: ev.candidate.searchSourceUrl || ev.candidate.website,
+        sourceKind: 'snippet',
+        method: 'search_snippet_email',
+        isRole: isRoleBasedEmail(se),
+      });
+    }
+  }
+
+  // Sort personal published emails before role-based published, then snippet emails
+  candidatesToTry.sort((a, b) => {
+    const score = (c: typeof a) =>
+      (c.sourceKind === 'snippet' ? 0 : 10) + (c.isRole ? 0 : 5);
+    return score(b) - score(a);
+  });
+
+  let lastInvalidVerification: DeterministicEmailVerificationResult | null = null;
+
+  for (const candidate of candidatesToTry) {
+    const verification = await verifyEmailDeterministically(candidate.email, {
+      sourceKind: candidate.sourceKind,
+      seenEmails,
+      deps: emailVerifierDeps,
+    });
+
+    if (verification.status === 'invalid') {
+      lastInvalidVerification = verification;
+      continue;
+    }
+
+    const emailConfidence: EmailConfidenceLevel =
+      verification.status === 'published'
+        ? verification.isRoleBased
+          ? 'published_generic'
+          : 'verified_published'
+        : verification.status === 'extracted'
+          ? 'inferred_unverified'
+          : 'not_found';
+
+    const contactType: ResearchProspectSubdoc['emailEvidence']['contactType'] =
+      candidate.sourceKind === 'snippet'
+        ? 'snippet_only'
+        : verification.isRoleBased
+          ? 'role_based'
+          : 'personal';
+
+    return {
+      email: verification.normalizedEmail,
+      emailConfidence,
+      emailEvidence: {
+        foundOnUrl: candidate.foundOnUrl,
+        contactType,
+        verificationNote: verification.note,
+      },
+      emailVerification: {
+        status: verification.status,
+        domain: verification.domain,
+        syntaxValid: verification.syntaxValid,
+        isDisposable: verification.isDisposable,
+        isRoleBased: verification.isRoleBased,
+        dnsStatus: verification.dnsStatus,
+        hasMx: verification.hasMx,
+        mxHosts: verification.mxHosts,
+        note: verification.note,
+      },
+      registryEmailStatus:
+        candidate.sourceKind === 'structured_data'
+          ? 'structured_data'
+          : candidate.sourceKind === 'published_page'
+            ? 'verified_published'
+            : 'snippet',
+      registryMethod: candidate.method,
+      foundOnUrl: candidate.foundOnUrl,
+    };
+  }
+
+  const unavailable = await verifyEmailDeterministically('', { sourceKind: 'none' });
+  const chosenUnavailable = lastInvalidVerification ?? unavailable;
+  return {
+    email: '',
+    emailConfidence: 'not_found',
+    emailEvidence: {
+      foundOnUrl: '',
+      contactType: 'none',
+      verificationNote: chosenUnavailable.note,
+    },
+    emailVerification: {
+      status: chosenUnavailable.status,
+      domain: chosenUnavailable.domain,
+      syntaxValid: chosenUnavailable.syntaxValid,
+      isDisposable: chosenUnavailable.isDisposable,
+      isRoleBased: chosenUnavailable.isRoleBased,
+      dnsStatus: chosenUnavailable.dnsStatus,
+      hasMx: chosenUnavailable.hasMx,
+      mxHosts: chosenUnavailable.mxHosts,
+      note: chosenUnavailable.note,
+    },
+    registryEmailStatus: 'not_found',
+    registryMethod: '',
+    foundOnUrl: '',
+  };
+}
+
+async function enrichCandidateDeterministically(
+  job: LeadResearchJobDocument,
+  ev: PreparedCandidateEvidence,
+  seenEmails: Set<string>,
+  modeLabel: ResearchEnrichmentMode,
+  deps: LeadResearchDeps
+): Promise<{
+  prospect: Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>;
+  registry: ProspectExtractionRegistry;
+  det: DeterministicCandidateEnrichment;
+} | null> {
+  const crawlLen = (ev.crawl?.extractedText || '').trim().length;
+  const snippetLen = (ev.candidate.snippet || '').trim().length;
+  const hasContactSignals =
+    (ev.crawl?.verbatimEmails?.length || 0) > 0 ||
+    ev.snippetEmails.length > 0 ||
+    Boolean(ev.candidate.channelMeta);
+
+  if (crawlLen < 10 && snippetLen < 12 && !hasContactSignals) {
+    return null;
+  }
+
+  const pages = buildDeterministicCandidatePages(ev);
+  const det = runDeterministicCandidateEnrichment({
+    pages,
+    fallbackCompany: ev.candidate.company || ev.candidate.domain,
+    fallbackWebsite: ev.crawl?.website || ev.candidate.website,
+    baseDomain: ev.candidate.domain,
+    query: job.query,
+    snippet: ev.candidate.snippet,
+    searchSourceUrl: ev.candidate.searchSourceUrl,
+  });
+
+  // Channel metadata enrichments (for creators / YouTube discovery)
+  if (ev.candidate.channelMeta?.country && !det.registry.location.value) {
+    mergeRegistryField(
+      det.registry,
+      'location',
+      createExtractedField(
+        ev.candidate.channelMeta.country,
+        'structured_data',
+        ev.candidate.channelMeta.channelUrl || ev.candidate.searchSourceUrl,
+        'youtube_channel_country'
+      )
+    );
+  }
+  if (ev.candidate.location && !det.registry.location.value) {
+    mergeRegistryField(
+      det.registry,
+      'location',
+      createExtractedField(
+        ev.candidate.location,
+        'structured_data',
+        ev.candidate.searchSourceUrl,
+        'source_adapter_metadata'
+      )
+    );
+  }
+
+  const emailResolved = await resolveDeterministicEmailWithVerification(
+    det,
+    ev,
+    seenEmails,
+    deps.emailVerifierDeps
+  );
+
+  if (emailResolved.email) {
+    det.registry.email = createExtractedField(
+      emailResolved.email,
+      emailResolved.registryEmailStatus,
+      emailResolved.foundOnUrl,
+      emailResolved.registryMethod
+    );
+  } else {
+    det.registry.email = createExtractedField<string>(null, 'not_found', null, null);
+  }
+
+  const fieldEvidence = buildFieldEvidenceFromRegistry(det.registry, {
+    email: emailResolved.emailEvidence.verificationNote,
+  });
+
+  const fullName = det.registry.fullName.value || '';
+  const role = det.registry.role.value || '';
+  const location = det.registry.location.value || '';
+  const businessSummary = det.registry.businessSummary.value || '';
+  const linkedinUrl = det.registry.linkedinUrl.value || '';
+  const companyName = det.registry.company.value || ev.candidate.company || ev.candidate.domain;
+  const { firstName, lastName } = splitNameParts(fullName);
+
+  const evidenceConfidence = computeEvidenceConfidence(
+    fieldEvidence,
+    emailResolved.emailConfidence
+  );
+  const relevance = computeDeterministicRelevance({
+    query: job.query,
+    company: companyName,
+    businessSummary,
+    groundedLocation: location,
+    fullName,
+    role,
+    emailConfidence: emailResolved.emailConfidence,
+    ev,
+  });
+
+  const socialLinks: ProspectSocialLinks = {
+    ...det.contacts.socialLinks,
+    ...(ev.candidate.channelMeta?.channelUrl && !det.contacts.socialLinks.youtube
+      ? { youtube: ev.candidate.channelMeta.channelUrl }
+      : {}),
+  };
+
+  const relevanceNotesParts = [
+    `Deterministic enrichment (${modeLabel})`,
+    ev.candidate.channelMeta?.subscriberCount != null
+      ? `YouTube subscribers: ${ev.candidate.channelMeta.subscriberCount.toLocaleString()}`
+      : '',
+    det.contacts.contactPageUrls.length > 0
+      ? `Contact page: ${det.contacts.contactPageUrls[0]}`
+      : '',
+  ].filter(Boolean);
+
+  return {
+    registry: det.registry,
+    det,
+    prospect: {
+      company: companyName,
+      domain: ev.candidate.domain,
+      industry: job.query.industry,
+      location,
+      website: ev.crawl?.website || ev.candidate.website,
+      businessSummary,
+      fullName,
+      firstName,
+      lastName,
+      role,
+      email: emailResolved.email,
+      phone: det.preferredPhone?.phone || '',
+      emailConfidence: emailResolved.emailConfidence,
+      emailEvidence: emailResolved.emailEvidence,
+      emailVerification: emailResolved.emailVerification,
+      fieldEvidence,
+      evidenceConfidence,
+      relevanceScore: relevance.score,
+      relevanceBreakdown: relevance.breakdown,
+      sourceUrls: ev.allSourceUrls,
+      linkedinUrl,
+      socialLinks,
+      sourceAdapter: ev.candidate.sourceAdapter || 'web_search',
+      enrichmentModeUsed: modeLabel,
+      ...(ev.candidate.channelMeta ? { channelMeta: ev.candidate.channelMeta } : {}),
+      relevanceNotes: relevanceNotesParts.join(' · ').slice(0, 580),
+    },
+  };
+}
+
+async function runDeterministicBatchProspects(
+  job: LeadResearchJobDocument,
+  evidenceBatch: PreparedCandidateEvidence[],
+  deps: LeadResearchDeps
+): Promise<Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>[]> {
+  const seenEmails = new Set<string>(
+    (job.prospects || []).map((p) => p.email.trim().toLowerCase()).filter(Boolean)
+  );
+  const out: Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>[] = [];
+
+  for (const ev of evidenceBatch) {
+    const enriched = await enrichCandidateDeterministically(
+      job,
+      ev,
+      seenEmails,
+      'deterministic',
+      deps
+    );
+    if (enriched) {
+      out.push(enriched.prospect);
+    }
+  }
+  return out;
+}
+
+async function runHybridBatchProspects(
+  job: LeadResearchJobDocument,
+  evidenceBatch: PreparedCandidateEvidence[],
+  deps: LeadResearchDeps
+): Promise<Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>[]> {
+  const seenEmails = new Set<string>(
+    (job.prospects || []).map((p) => p.email.trim().toLowerCase()).filter(Boolean)
+  );
+  const deterministicItems: Array<{
+    ev: PreparedCandidateEvidence;
+    prospect: Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>;
+  }> = [];
+
+  for (const ev of evidenceBatch) {
+    const enriched = await enrichCandidateDeterministically(job, ev, seenEmails, 'hybrid', deps);
+    if (enriched) {
+      deterministicItems.push({ ev, prospect: enriched.prospect });
+    }
+  }
+
+  if (deterministicItems.length === 0) return [];
+
+  const env = getEnvConfig();
+  const aiAvailable = Boolean(deps.completionFn || env.aiApiKey);
+  if (!aiAvailable) {
+    return deterministicItems.map((item) => item.prospect);
+  }
+
+  // Only send candidates with missing or snippet-weak key fields to AI
+  const needingAi = deterministicItems
+    .filter(
+      ({ prospect }) =>
+        !prospect.fullName ||
+        !prospect.role ||
+        !prospect.location ||
+        !prospect.businessSummary ||
+        prospect.fieldEvidence?.businessSummary.status === 'search_result'
+    )
+    .map((item) => item.ev);
+
+  if (needingAi.length === 0) {
+    return deterministicItems.map((item) => item.prospect);
+  }
+
+  let aiResults: Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>[] = [];
+  try {
+    aiResults = await structureBatchWithAi(job, needingAi, deps);
+  } catch (err) {
+    // Pause on explicit rate-limit/fatal errors; gracefully fall back to deterministic results on malformed AI output
+    if (
+      err instanceof ResearchBatchPauseError &&
+      (err.code === 'AI_RATE_LIMITED' || err.fatal)
+    ) {
+      throw err;
+    }
+    logEvent('warn', 'research.hybrid_ai_fallback_to_deterministic', {
+      error: err instanceof Error ? err.message : 'Unknown AI error',
+    });
+    return deterministicItems.map((item) => item.prospect);
+  }
+
+  const aiByDomain = new Map(aiResults.map((r) => [r.domain.toLowerCase(), r]));
+
+  return deterministicItems.map(({ ev, prospect }) => {
+    const aiMatch = aiByDomain.get(prospect.domain.toLowerCase());
+    if (!aiMatch) return prospect;
+
+    const mergedFieldEvidence: ProspectFieldEvidence = {
+      fullName: prospect.fieldEvidence!.fullName,
+      role: prospect.fieldEvidence!.role,
+      email: prospect.fieldEvidence!.email,
+      linkedinUrl: prospect.fieldEvidence!.linkedinUrl,
+      businessSummary: prospect.fieldEvidence!.businessSummary,
+      location: prospect.fieldEvidence!.location,
+    };
+
+    // Never overwrite stronger deterministic fields with weaker AI results
+    let fullName = prospect.fullName;
+    if (!isFieldDeterministic(mergedFieldEvidence.fullName.status) && aiMatch.fullName) {
+      fullName = aiMatch.fullName;
+      mergedFieldEvidence.fullName = aiMatch.fieldEvidence!.fullName;
+    }
+
+    let role = prospect.role;
+    if (!isFieldDeterministic(mergedFieldEvidence.role.status) && aiMatch.role) {
+      role = aiMatch.role;
+      mergedFieldEvidence.role = aiMatch.fieldEvidence!.role;
+    }
+
+    let location = prospect.location;
+    if (!isFieldDeterministic(mergedFieldEvidence.location.status) && aiMatch.location) {
+      location = aiMatch.location;
+      mergedFieldEvidence.location = aiMatch.fieldEvidence!.location;
+    }
+
+    let businessSummary = prospect.businessSummary;
+    if (
+      !isFieldDeterministic(mergedFieldEvidence.businessSummary.status) &&
+      aiMatch.businessSummary
+    ) {
+      businessSummary = aiMatch.businessSummary;
+      mergedFieldEvidence.businessSummary = aiMatch.fieldEvidence!.businessSummary;
+    }
+
+    let linkedinUrl = prospect.linkedinUrl;
+    if (!isFieldDeterministic(mergedFieldEvidence.linkedinUrl.status) && aiMatch.linkedinUrl) {
+      linkedinUrl = aiMatch.linkedinUrl;
+      mergedFieldEvidence.linkedinUrl = aiMatch.fieldEvidence!.linkedinUrl;
+    }
+
+    let email = prospect.email;
+    let emailConfidence = prospect.emailConfidence;
+    let emailEvidence = prospect.emailEvidence;
+    let emailVerification = prospect.emailVerification;
+    if (
+      emailConfidence === 'not_found' &&
+      aiMatch.email &&
+      aiMatch.emailConfidence !== 'not_found'
+    ) {
+      email = aiMatch.email;
+      emailConfidence = aiMatch.emailConfidence;
+      emailEvidence = aiMatch.emailEvidence;
+      emailVerification = aiMatch.emailVerification;
+      mergedFieldEvidence.email = aiMatch.fieldEvidence!.email;
+    }
+
+    const { firstName, lastName } = splitNameParts(fullName);
+    const evidenceConfidence = computeEvidenceConfidence(mergedFieldEvidence, emailConfidence);
+    const relevance = computeDeterministicRelevance({
+      query: job.query,
+      company: prospect.company,
+      businessSummary,
+      groundedLocation: location,
+      fullName,
+      role,
+      emailConfidence,
+      ev,
+    });
+
+    return {
+      ...prospect,
+      fullName,
+      firstName,
+      lastName,
+      role,
+      location,
+      businessSummary,
+      linkedinUrl,
+      email,
+      emailConfidence,
+      emailEvidence,
+      emailVerification,
+      fieldEvidence: mergedFieldEvidence,
+      evidenceConfidence,
+      relevanceScore: relevance.score,
+      relevanceBreakdown: relevance.breakdown,
+      enrichmentModeUsed: 'hybrid',
+      relevanceNotes: aiMatch.relevanceNotes || prospect.relevanceNotes,
+    };
+  });
+}
+
+async function enrichBatchByMode(
+  job: LeadResearchJobDocument,
+  evidenceBatch: PreparedCandidateEvidence[],
+  deps: LeadResearchDeps
+): Promise<{
+  mode: ResearchEnrichmentMode;
+  prospects: Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>[];
+}> {
+  const mode: ResearchEnrichmentMode =
+    deps.enrichmentMode ??
+    job.query.enrichmentMode ??
+    getEnvConfig().researchEnrichmentMode ??
+    'deterministic';
+
+  if (mode === 'deterministic') {
+    return {
+      mode,
+      prospects: await runDeterministicBatchProspects(job, evidenceBatch, deps),
+    };
+  }
+  if (mode === 'hybrid') {
+    return {
+      mode,
+      prospects: await runHybridBatchProspects(job, evidenceBatch, deps),
+    };
+  }
+  return {
+    mode: 'ai',
+    prospects: await structureBatchWithAi(job, evidenceBatch, deps),
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2290,7 +3026,11 @@ export async function createLeadResearchJob(
     throw new Error(parsed.error.issues[0]?.message || 'Invalid research query.');
   }
 
+  const env = getEnvConfig();
   const data = parsed.data;
+  const resolvedMode = data.enrichmentMode ?? deps.enrichmentMode ?? env.researchEnrichmentMode;
+  const resolvedCategory: DiscoveryCategory = data.category ?? 'businesses';
+
   const job = await LeadResearchJob.create({
     query: {
       industry: data.industry,
@@ -2298,6 +3038,8 @@ export async function createLeadResearchJob(
       targetRoles: data.targetRoles,
       desiredCount: data.desiredCount,
       notes: data.notes,
+      enrichmentMode: resolvedMode,
+      category: resolvedCategory,
     },
     status: 'Pending',
     progress: {
@@ -2315,7 +3057,7 @@ export async function createLeadResearchJob(
       currentBatch: 0,
       processedCandidateCount: 0,
       totalCandidatesQueued: 0,
-      lastStepMessage: 'Queued for web search discovery',
+      lastStepMessage: `Queued for ${resolvedMode} ${resolvedCategory} discovery`,
     },
   });
 
@@ -2345,9 +3087,9 @@ export function triggerResearchJobWorker(jobId: string, deps: LeadResearchDeps =
   activeResearchWorkers.set(jobId, runPromise);
 }
 
-function appendUniqueSearchCandidates(
+function appendUniqueDiscoveryCandidates(
   existingCandidates: ResearchCandidateEntry[],
-  hits: WebSearchHit[],
+  candidates: DiscoveryCandidate[],
   maxCandidates: number
 ): number {
   const seenDomains = new Set<string>(
@@ -2355,24 +3097,97 @@ function appendUniqueSearchCandidates(
   );
   let added = 0;
 
-  for (const hit of hits) {
+  for (const c of candidates) {
     if (existingCandidates.length >= maxCandidates) break;
-    const domain = normalizeWebsiteDomain(hit.url);
-    if (!domain || isDirectoryOrSocialDomain(domain) || seenDomains.has(domain)) continue;
-    seenDomains.add(domain);
+    if (!c.domain || seenDomains.has(c.domain)) continue;
+    if (c.category === 'businesses' && isDirectoryOrSocialDomain(c.domain)) continue;
+    seenDomains.add(c.domain);
     existingCandidates.push({
-      company: hit.title.split(/[|\-–—:]/)[0]?.trim() || domain,
-      domain,
-      website: hit.url,
-      title: hit.title,
-      snippet: hit.snippet,
-      searchSourceUrl: hit.url,
+      company: c.company || c.domain,
+      domain: c.domain,
+      website: c.website,
+      title: c.title,
+      snippet: c.snippet,
+      searchSourceUrl: c.searchSourceUrl,
+      sourceAdapter: c.sourceAdapter,
+      category: c.category,
+      location: c.location || '',
+      ...(c.channelMeta ? { channelMeta: c.channelMeta } : {}),
       processed: false,
     });
     added += 1;
   }
 
   return added;
+}
+
+async function performModularDiscoveryForQuery(
+  job: LeadResearchJobDocument,
+  queryStr: string,
+  deps: LeadResearchDeps,
+  includeExtraAdapters: boolean
+): Promise<DiscoveryCandidate[]> {
+  const category: DiscoveryCategory = job.query.category || 'businesses';
+  const combined: DiscoveryCandidate[] = [];
+  const seenDomains = new Set<string>();
+
+  const pushCandidate = (cand: DiscoveryCandidate | null) => {
+    if (!cand || !cand.domain || seenDomains.has(cand.domain)) return;
+    seenDomains.add(cand.domain);
+    combined.push(cand);
+  };
+
+  if (includeExtraAdapters) {
+    const adapterReq = {
+      query: queryStr,
+      category,
+      industry: job.query.industry,
+      location: job.query.location,
+      desiredCount: job.query.desiredCount,
+      notes: job.query.notes,
+    };
+
+    // 1. Public website direct URLs from query/notes
+    const directCandidates = await publicWebsiteAdapter.discover(adapterReq);
+    for (const c of directCandidates) pushCandidate(c);
+
+    // 2. YouTube Data API v3 adapter when targeting creators (or explicitly injected)
+    if (
+      (category === 'creators' || Boolean(deps.youtubeFetchFn)) &&
+      youtubeDiscoveryAdapter.isAvailable({
+        youtubeApiKey: deps.youtubeApiKey,
+        youtubeFetchFn: deps.youtubeFetchFn,
+      })
+    ) {
+      const ytCandidates = await youtubeDiscoveryAdapter.discover(adapterReq, {
+        youtubeApiKey: deps.youtubeApiKey,
+        youtubeFetchFn: deps.youtubeFetchFn,
+        skipCache: deps.skipCache,
+      });
+      for (const c of ytCandidates) pushCandidate(c);
+    }
+
+    // 3. Public directory/profile discovery for individuals/creators when requested
+    if (category !== 'businesses' && publicDirectoryAdapter.isAvailable()) {
+      const dirCandidates = await publicDirectoryAdapter.discover(adapterReq, {
+        searchWebFn: deps.searchWebFn,
+      });
+      for (const c of dirCandidates) pushCandidate(c);
+    }
+  }
+
+  // 4. Web search (Tavily + DuckDuckGo fallback)
+  const webHits = await performRealWebSearch(queryStr, deps);
+  const env = getEnvConfig();
+  const sourceId: DiscoveryCandidate['sourceAdapter'] = env.tavilyApiKey || !deps.fetchPageFn
+    ? 'tavily'
+    : 'duckduckgo';
+
+  for (const hit of webHits) {
+    pushCandidate(mapWebHitToDiscoveryCandidate(hit, sourceId, category));
+  }
+
+  return combined;
 }
 
 function isDuplicateProspectWithinJob(
@@ -2449,7 +3264,8 @@ export async function runResearchJobUntilStop(
     if (job.rawCandidates.length === 0 && (job.searchQueriesExecuted?.length || 0) === 0) {
       const queries = buildSearchQueriesForJob(job.query).slice(0, maxSearchBudget);
 
-      for (const q of queries) {
+      for (let qIdx = 0; qIdx < queries.length; qIdx += 1) {
+        const q = queries[qIdx];
         const latestStatus = await LeadResearchJob.findById(jobId).select('status').lean();
         if (latestStatus && (latestStatus.status === 'Paused' || latestStatus.status === 'Cancelled')) {
           job.status = latestStatus.status;
@@ -2458,14 +3274,14 @@ export async function runResearchJobUntilStop(
           return job;
         }
 
-        job.progress.lastStepMessage = `Searching web: "${q}"`;
+        job.progress.lastStepMessage = `Discovering candidates: "${q}"`;
         await job.save();
 
-        const hits = await performRealWebSearch(q, deps);
+        const discovered = await performModularDiscoveryForQuery(job, q, deps, qIdx === 0);
         job.searchQueriesExecuted.push(q);
         job.progress.searchedQueriesCount = job.searchQueriesExecuted.length;
 
-        appendUniqueSearchCandidates(job.rawCandidates, hits, maxCandidates);
+        appendUniqueDiscoveryCandidates(job.rawCandidates, discovered, maxCandidates);
         job.progress.totalCandidatesQueued = job.rawCandidates.length;
         recomputeJobCounts(job);
         await job.save();
@@ -2475,8 +3291,8 @@ export async function runResearchJobUntilStop(
 
       job.progress.lastStepMessage =
         job.rawCandidates.length > 0
-          ? `Discovered ${job.rawCandidates.length} candidate websites. Starting batch verification...`
-          : 'No matching business websites returned from initial search.';
+          ? `Discovered ${job.rawCandidates.length} candidate(s). Starting batch verification...`
+          : 'No matching candidates returned from initial search.';
       recomputeJobCounts(job);
       await job.save();
 
@@ -2519,7 +3335,13 @@ export async function runResearchJobUntilStop(
           const candidate = job.rawCandidates[i];
           if (candidate.processed) continue;
 
-          const crawl = await crawlCandidateWebsite(candidate.website, deps);
+          const isYouTubeHostOnly =
+            candidate.channelMeta?.platform === 'youtube' &&
+            candidate.website === candidate.channelMeta.channelUrl;
+
+          const crawl = isYouTubeHostOnly
+            ? null
+            : await crawlCandidateWebsite(candidate.website, deps);
           if (crawl) {
             job.progress.crawledSitesCount += 1;
           }
@@ -2529,6 +3351,7 @@ export async function runResearchJobUntilStop(
                 candidate.searchSourceUrl,
                 candidate.website,
                 ...(crawl?.crawledUrls || []),
+                ...(candidate.channelMeta?.externalLinks || []),
               ].filter(Boolean)
             )
           ).slice(0, 8);
@@ -2542,11 +3365,13 @@ export async function runResearchJobUntilStop(
           });
         }
 
-        const structured =
-          evidenceBatch.length > 0 ? await structureBatchWithAi(job, evidenceBatch, deps) : [];
+        const enrichedBatch =
+          evidenceBatch.length > 0
+            ? await enrichBatchByMode(job, evidenceBatch, deps)
+            : { mode: 'deterministic' as ResearchEnrichmentMode, prospects: [] };
 
         const newProspects: ResearchProspectSubdoc[] = [];
-        for (const item of structured) {
+        for (const item of enrichedBatch.prospects) {
           if (job.prospects.length + newProspects.length >= job.query.desiredCount) break;
           if (isDuplicateProspectWithinJob([...job.prospects, ...newProspects], item)) continue;
           newProspects.push({
@@ -2568,7 +3393,7 @@ export async function runResearchJobUntilStop(
         job.progress.processedCandidateCount = endIdx;
         job.progress.currentBatch = batchNumber;
         recomputeJobCounts(job);
-        job.progress.lastStepMessage = `Processed batch ${batchNumber} (${job.prospects.length}/${job.query.desiredCount} prospects found)`;
+        job.progress.lastStepMessage = `Processed batch ${batchNumber} (${enrichedBatch.mode}) — ${job.prospects.length}/${job.query.desiredCount} prospects found`;
         await job.save();
 
         if (deps.singleStep) {
@@ -2591,7 +3416,9 @@ export async function runResearchJobUntilStop(
           job.progress.processedCandidateCount < job.rawCandidates.length &&
           job.prospects.length < job.query.desiredCount
         ) {
-          await sleepFn(deps.completionFn ? 0 : 1000);
+          await sleepFn(
+            enrichedBatch.mode === 'deterministic' || deps.completionFn ? 0 : 1000
+          );
         }
         continue;
       }
@@ -2619,13 +3446,13 @@ export async function runResearchJobUntilStop(
         job.progress.lastStepMessage = `Discovery top-up: searching "${topUpQuery}"`;
         await job.save();
 
-        const hits = await performRealWebSearch(topUpQuery, deps);
+        const discovered = await performModularDiscoveryForQuery(job, topUpQuery, deps, false);
         job.searchQueriesExecuted.push(topUpQuery);
         job.progress.searchedQueriesCount = job.searchQueriesExecuted.length;
 
-        addedThisRound += appendUniqueSearchCandidates(
+        addedThisRound += appendUniqueDiscoveryCandidates(
           job.rawCandidates,
-          hits,
+          discovered,
           maxCandidates
         );
         job.progress.totalCandidatesQueued = job.rawCandidates.length;
@@ -2987,8 +3814,18 @@ export async function importApprovedResearchProspects(
     const customFields: Record<string, string> = {
       researchJobId: String(job._id),
       emailConfidence: p.emailConfidence || 'not_found',
+      enrichmentModeUsed: p.enrichmentModeUsed || job.query.enrichmentMode || 'deterministic',
       researchSources: safeSourceUrls.slice(0, 4).join(' | '),
     };
+    if (p.phone) {
+      customFields.phone = p.phone.slice(0, 60);
+    }
+    if (p.emailVerification?.dnsStatus) {
+      customFields.emailDnsStatus = p.emailVerification.dnsStatus;
+    }
+    if (p.channelMeta?.channelUrl) {
+      customFields.channelUrl = p.channelMeta.channelUrl.slice(0, 250);
+    }
     if (p.draftEmail?.subject) {
       customFields.aiDraftSubject = p.draftEmail.subject.slice(0, 250);
     }
@@ -3187,6 +4024,18 @@ function defaultFieldEvidenceEntry(): FieldEvidenceEntry {
   return { status: 'not_found', sourceUrl: '', note: '' };
 }
 
+function serializeFieldEvidenceEntry(entry: FieldEvidenceEntry | undefined): FieldEvidenceEntry {
+  if (!entry) return defaultFieldEvidenceEntry();
+  return {
+    status: entry.status || 'not_found',
+    ...(entry.registryStatus ? { registryStatus: entry.registryStatus } : {}),
+    sourceUrl: entry.sourceUrl || '',
+    ...(entry.extractionMethod ? { extractionMethod: entry.extractionMethod } : {}),
+    ...(entry.extractedAt ? { extractedAt: new Date(entry.extractedAt) } : {}),
+    note: entry.note || '',
+  };
+}
+
 export function serializeResearchJob(job: LeadResearchJobDocument) {
   const prospects = job.prospects || [];
   const rawCandidates = job.rawCandidates || [];
@@ -3204,7 +4053,11 @@ export function serializeResearchJob(job: LeadResearchJobDocument) {
 
   return {
     id: String(job._id),
-    query: job.query,
+    query: {
+      ...job.query,
+      enrichmentMode: job.query.enrichmentMode || 'deterministic',
+      category: job.query.category || 'businesses',
+    },
     status: job.status,
     workerActive: leaseActive,
     progress: {
@@ -3241,16 +4094,27 @@ export function serializeResearchJob(job: LeadResearchJobDocument) {
       lastName: p.lastName,
       role: p.role,
       email: p.email,
+      phone: p.phone || '',
       emailConfidence: p.emailConfidence,
       emailEvidence: p.emailEvidence,
-      fieldEvidence: p.fieldEvidence || {
-        fullName: defaultFieldEvidenceEntry(),
-        role: defaultFieldEvidenceEntry(),
-        email: defaultFieldEvidenceEntry(),
-        linkedinUrl: defaultFieldEvidenceEntry(),
-        businessSummary: defaultFieldEvidenceEntry(),
-        location: defaultFieldEvidenceEntry(),
-      },
+      emailVerification: p.emailVerification || null,
+      fieldEvidence: p.fieldEvidence
+        ? {
+            fullName: serializeFieldEvidenceEntry(p.fieldEvidence.fullName),
+            role: serializeFieldEvidenceEntry(p.fieldEvidence.role),
+            email: serializeFieldEvidenceEntry(p.fieldEvidence.email),
+            linkedinUrl: serializeFieldEvidenceEntry(p.fieldEvidence.linkedinUrl),
+            businessSummary: serializeFieldEvidenceEntry(p.fieldEvidence.businessSummary),
+            location: serializeFieldEvidenceEntry(p.fieldEvidence.location),
+          }
+        : {
+            fullName: defaultFieldEvidenceEntry(),
+            role: defaultFieldEvidenceEntry(),
+            email: defaultFieldEvidenceEntry(),
+            linkedinUrl: defaultFieldEvidenceEntry(),
+            businessSummary: defaultFieldEvidenceEntry(),
+            location: defaultFieldEvidenceEntry(),
+          },
       evidenceConfidence: p.evidenceConfidence || 'none',
       relevanceScore: typeof p.relevanceScore === 'number' ? p.relevanceScore : 0,
       relevanceBreakdown: p.relevanceBreakdown || {
@@ -3262,6 +4126,10 @@ export function serializeResearchJob(job: LeadResearchJobDocument) {
       },
       sourceUrls: p.sourceUrls || [],
       linkedinUrl: p.linkedinUrl || '',
+      socialLinks: p.socialLinks || null,
+      sourceAdapter: p.sourceAdapter || '',
+      enrichmentModeUsed: p.enrichmentModeUsed || job.query.enrichmentMode || 'deterministic',
+      channelMeta: p.channelMeta || null,
       relevanceNotes: p.relevanceNotes || '',
       duplicateStatus: p.duplicateStatus || {
         isDuplicate: false,

@@ -119,6 +119,347 @@ function getProviderLabel(provider: AiProvider): string {
   return 'AI API';
 }
 
+function tryExtractValidJsonString(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object') return trimmed;
+  } catch {
+    // Fall through to fence/brace extraction
+  }
+
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch?.[1]) {
+    const candidate = fenceMatch[1].trim();
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object') return candidate;
+    } catch {
+      // Ignore
+    }
+  }
+
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start !== -1 && end > start) {
+    const slice = trimmed.slice(start, end + 1);
+    try {
+      const parsed = JSON.parse(slice);
+      if (parsed && typeof parsed === 'object') return slice;
+    } catch {
+      // Ignore
+    }
+  }
+  return '';
+}
+
+function extractMessageTextParts(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (!Array.isArray(value)) return '';
+  const chunks: string[] = [];
+  for (const part of value) {
+    if (typeof part === 'string') {
+      if (part.trim()) chunks.push(part);
+      continue;
+    }
+    if (part && typeof part === 'object') {
+      const record = part as { type?: unknown; text?: unknown; content?: unknown };
+      if (typeof record.text === 'string' && record.text.trim()) {
+        chunks.push(record.text);
+      } else if (typeof record.content === 'string' && record.content.trim()) {
+        chunks.push(record.content);
+      }
+    }
+  }
+  return chunks.join('\n').trim();
+}
+
+function extractCompletionText(
+  choice:
+    | {
+        message?: {
+          content?: unknown;
+          reasoning_content?: unknown;
+          reasoning?: unknown;
+          tool_calls?: Array<{ function?: { arguments?: unknown } }>;
+        };
+        text?: unknown;
+      }
+    | undefined,
+  responseFormat: AiCompletionOptions['responseFormat']
+): string {
+  if (!choice) return '';
+
+  const contentText = extractMessageTextParts(choice.message?.content);
+  if (contentText) return contentText;
+
+  if (typeof choice.text === 'string' && choice.text.trim()) {
+    return choice.text.trim();
+  }
+
+  if (responseFormat === 'json_object') {
+    const toolArgs = choice.message?.tool_calls?.[0]?.function?.arguments;
+    if (typeof toolArgs === 'string') {
+      const validToolJson = tryExtractValidJsonString(toolArgs);
+      if (validToolJson) return validToolJson;
+    }
+
+    const reasoningRaw =
+      typeof choice.message?.reasoning_content === 'string'
+        ? choice.message.reasoning_content
+        : typeof choice.message?.reasoning === 'string'
+          ? choice.message.reasoning
+          : '';
+    if (reasoningRaw) {
+      const validReasoningJson = tryExtractValidJsonString(reasoningRaw);
+      if (validReasoningJson) return validReasoningJson;
+    }
+  }
+
+  return '';
+}
+
+async function runSingleCompletionAttempt(params: {
+  baseUrl: string;
+  apiKey: string;
+  provider: AiProvider;
+  providerLabel: string;
+  model: string;
+  messages: AiChatMessage[];
+  temperature: number;
+  maxTokens: number;
+  timeoutMs: number;
+  responseFormat?: 'json_object' | 'text';
+  omitResponseFormat: boolean;
+  signal?: AbortSignal;
+  fetchImpl: typeof fetch;
+}): Promise<{ result?: AiCompletionResult; retryReason?: 'blank' | 'bad_request_format'; finishReason?: string | null }> {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, params.timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort();
+  };
+
+  if (params.signal) {
+    if (params.signal.aborted) {
+      clearTimeout(timer);
+      throw new AiClientError(
+        'AI email generation was cancelled.',
+        'AI_CANCELLED',
+        499,
+        'cancelled'
+      );
+    }
+    params.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const startedAt = Date.now();
+
+  try {
+    const requestBody: Record<string, unknown> = {
+      model: params.model,
+      messages: params.messages,
+      temperature: params.temperature,
+      max_tokens: params.maxTokens,
+      stream: false,
+    };
+
+    if (params.responseFormat === 'json_object' && !params.omitResponseFormat) {
+      requestBody.response_format = { type: 'json_object' };
+    }
+
+    const response = await params.fetchImpl(`${params.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.apiKey}`,
+      },
+      body: JSON.stringify(requestBody),
+      signal: controller.signal,
+    });
+
+    const durationMs = Date.now() - startedAt;
+
+    if (!response.ok) {
+      const rawErrorText = await response.text().catch(() => '');
+      const upstreamMsg = parseUpstreamErrorMessage(rawErrorText, params.apiKey).toLowerCase();
+
+      if (response.status === 401 || response.status === 403) {
+        throw new AiClientError(
+          `${params.providerLabel} API key was rejected. Verify your configured API key on the server.`,
+          'AI_INVALID_CREDENTIALS',
+          502,
+          'auth_error'
+        );
+      }
+
+      if (response.status === 402) {
+        throw new AiClientError(
+          `${params.providerLabel} account has insufficient balance or quota.`,
+          'AI_INSUFFICIENT_BALANCE',
+          402,
+          'insufficient_balance'
+        );
+      }
+
+      if (response.status === 429) {
+        const retryHeader = response.headers.get('retry-after');
+        const retryAfterSeconds = retryHeader ? Number(retryHeader) || 15 : 15;
+        throw new AiClientError(
+          `${params.providerLabel} rate limit reached. Wait a moment before retrying.`,
+          'AI_RATE_LIMITED',
+          429,
+          'rate_limit',
+          retryAfterSeconds
+        );
+      }
+
+      const isModelError =
+        response.status === 404 ||
+        (response.status === 400 &&
+          (upstreamMsg.includes('model') || upstreamMsg.includes('not exist')));
+
+      if (isModelError) {
+        throw new AiClientError(
+          `Configured AI model "${params.model}" is unavailable or unsupported.`,
+          'AI_MODEL_UNAVAILABLE',
+          502,
+          'model_unavailable'
+        );
+      }
+
+      if (
+        response.status === 400 &&
+        params.responseFormat === 'json_object' &&
+        !params.omitResponseFormat &&
+        !controller.signal.aborted
+      ) {
+        return { retryReason: 'bad_request_format' };
+      }
+
+      if (response.status >= 500) {
+        throw new AiClientError(
+          `${params.providerLabel} service is temporarily unavailable. Please try again shortly.`,
+          'AI_UPSTREAM_ERROR',
+          502,
+          'upstream_error'
+        );
+      }
+
+      throw new AiClientError(
+        'AI request could not be completed. Check your prompt inputs and try again.',
+        'AI_REQUEST_FAILED',
+        502,
+        'upstream_error'
+      );
+    }
+
+    let json: unknown;
+    try {
+      json = await response.json();
+    } catch {
+      throw new AiClientError(
+        `${params.providerLabel} returned an unreadable response.`,
+        'AI_MALFORMED_RESPONSE',
+        502,
+        'invalid_response'
+      );
+    }
+
+    const data = json as {
+      model?: unknown;
+      choices?: Array<{
+        message?: {
+          content?: unknown;
+          reasoning_content?: unknown;
+          reasoning?: unknown;
+          tool_calls?: Array<{ function?: { arguments?: unknown } }>;
+        };
+        text?: unknown;
+        finish_reason?: unknown;
+      }>;
+      usage?: {
+        prompt_tokens?: unknown;
+        completion_tokens?: unknown;
+        total_tokens?: unknown;
+      };
+    };
+
+    const choice = data?.choices?.[0];
+    const finishReason =
+      typeof choice?.finish_reason === 'string' ? choice.finish_reason : null;
+    const rawContent = extractCompletionText(choice, params.responseFormat);
+    if (!rawContent) {
+      return { retryReason: 'blank', finishReason };
+    }
+
+    const usage: AiUsage = {
+      promptTokens:
+        typeof data?.usage?.prompt_tokens === 'number' ? data.usage.prompt_tokens : null,
+      completionTokens:
+        typeof data?.usage?.completion_tokens === 'number'
+          ? data.usage.completion_tokens
+          : null,
+      totalTokens:
+        typeof data?.usage?.total_tokens === 'number' ? data.usage.total_tokens : null,
+    };
+
+    return {
+      result: {
+        content: rawContent,
+        model:
+          typeof data?.model === 'string' && data.model.trim()
+            ? data.model.trim()
+            : params.model,
+        usage,
+        finishReason,
+        durationMs,
+      },
+    };
+  } catch (err) {
+    if (err instanceof AiClientError) {
+      throw err;
+    }
+
+    if (timedOut) {
+      throw new AiClientError(
+        `${params.providerLabel} request timed out. Please try again.`,
+        'AI_TIMEOUT',
+        504,
+        'timeout'
+      );
+    }
+
+    if (params.signal?.aborted) {
+      throw new AiClientError(
+        'AI email generation was cancelled.',
+        'AI_CANCELLED',
+        499,
+        'cancelled'
+      );
+    }
+
+    throw new AiClientError(
+      `Unable to reach the ${params.providerLabel} service.`,
+      'AI_UPSTREAM_ERROR',
+      502,
+      'upstream_error'
+    );
+  } finally {
+    clearTimeout(timer);
+    if (params.signal) {
+      params.signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 export async function createAiChatCompletion(
   options: AiCompletionOptions
 ): Promise<AiCompletionResult> {
@@ -126,7 +467,8 @@ export async function createAiChatCompletion(
   const apiKey = (options.apiKey ?? env.aiApiKey).trim();
   const model = (options.model ?? env.aiModel).trim() || 'auto/coding:free';
   const baseUrl = validateBaseUrl(options.baseUrl ?? env.aiBaseUrl);
-  const providerLabel = getProviderLabel(resolveProviderFromUrl(baseUrl));
+  const provider = resolveProviderFromUrl(baseUrl);
+  const providerLabel = getProviderLabel(provider);
   const temperature =
     typeof options.temperature === 'number'
       ? Math.min(2.0, Math.max(0, options.temperature))
@@ -150,247 +492,119 @@ export async function createAiChatCompletion(
   }
 
   const fetchImpl = options.fetchFn ?? fetch;
-  const controller = new AbortController();
-  let timedOut = false;
+  const allowRetry = options.retryOnBlankJson !== false;
+  const maxAttempts = !allowRetry
+    ? 1
+    : provider === 'freeai' && model === 'auto/coding:free'
+      ? 3
+      : 2;
 
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-
-  const onExternalAbort = () => {
-    controller.abort();
-  };
-
-  if (options.signal) {
-    if (options.signal.aborted) {
-      clearTimeout(timer);
-      throw new AiClientError(
-        'AI email generation was cancelled.',
-        'AI_CANCELLED',
-        499,
-        'cancelled'
-      );
-    }
-    options.signal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-
-  const startedAt = Date.now();
-  const maxAttempts =
-    options.responseFormat === 'json_object' && options.retryOnBlankJson !== false ? 2 : 1;
+  let currentModel = model;
+  let currentMaxTokens = maxTokens;
+  let omitResponseFormat = false;
+  let primaryError: AiClientError | null = null;
 
   try {
-    let lastResult: AiCompletionResult | null = null;
-    let omitResponseFormat = false;
-
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const requestBody: Record<string, unknown> = {
-        model,
+      const outcome = await runSingleCompletionAttempt({
+        baseUrl,
+        apiKey,
+        provider,
+        providerLabel,
+        model: currentModel,
         messages: options.messages,
         temperature,
-        max_tokens: maxTokens,
-        stream: false,
-      };
-
-      if (options.responseFormat === 'json_object' && !omitResponseFormat) {
-        requestBody.response_format = { type: 'json_object' };
-      }
-
-      const response = await fetchImpl(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(requestBody),
-        signal: controller.signal,
+        maxTokens: currentMaxTokens,
+        timeoutMs,
+        responseFormat: options.responseFormat,
+        omitResponseFormat,
+        signal: options.signal,
+        fetchImpl,
       });
 
-      const durationMs = Date.now() - startedAt;
-
-      if (!response.ok) {
-        const rawErrorText = await response.text().catch(() => '');
-        const upstreamMsg = parseUpstreamErrorMessage(rawErrorText, apiKey).toLowerCase();
-
-        if (response.status === 401 || response.status === 403) {
-          throw new AiClientError(
-            `${providerLabel} API key was rejected. Verify your configured API key on the server.`,
-            'AI_INVALID_CREDENTIALS',
-            502,
-            'auth_error'
-          );
-        }
-
-        if (response.status === 402) {
-          throw new AiClientError(
-            `${providerLabel} account has insufficient balance or quota.`,
-            'AI_INSUFFICIENT_BALANCE',
-            402,
-            'insufficient_balance'
-          );
-        }
-
-        if (response.status === 429) {
-          const retryHeader = response.headers.get('retry-after');
-          const retryAfterSeconds = retryHeader ? Number(retryHeader) || 15 : 15;
-          throw new AiClientError(
-            `${providerLabel} rate limit reached. Wait a moment before retrying.`,
-            'AI_RATE_LIMITED',
-            429,
-            'rate_limit',
-            retryAfterSeconds
-          );
-        }
-
-        const isModelError =
-          response.status === 404 ||
-          (response.status === 400 &&
-            (upstreamMsg.includes('model') || upstreamMsg.includes('not exist')));
-
-        if (isModelError) {
-          throw new AiClientError(
-            `Configured AI model "${model}" is unavailable or unsupported.`,
-            'AI_MODEL_UNAVAILABLE',
-            502,
-            'model_unavailable'
-          );
-        }
-
-        if (
-          response.status === 400 &&
-          options.responseFormat === 'json_object' &&
-          !omitResponseFormat &&
-          attempt + 1 < maxAttempts &&
-          !controller.signal.aborted
-        ) {
-          omitResponseFormat = true;
-          continue;
-        }
-
-        if (response.status >= 500) {
-          throw new AiClientError(
-            `${providerLabel} service is temporarily unavailable. Please try again shortly.`,
-            'AI_UPSTREAM_ERROR',
-            502,
-            'upstream_error'
-          );
-        }
-
-        throw new AiClientError(
-          'AI request could not be completed. Check your prompt inputs and try again.',
-          'AI_REQUEST_FAILED',
-          502,
-          'upstream_error'
-        );
+      if (outcome.result) {
+        return outcome.result;
       }
 
-      let json: unknown;
-      try {
-        json = await response.json();
-      } catch {
-        throw new AiClientError(
-          `${providerLabel} returned an unreadable response.`,
-          'AI_MALFORMED_RESPONSE',
-          502,
-          'invalid_response'
-        );
+      if (attempt + 1 >= maxAttempts || options.signal?.aborted) {
+        break;
       }
 
-      const data = json as {
-        model?: unknown;
-        choices?: Array<{
-          message?: { content?: unknown };
-          finish_reason?: unknown;
-        }>;
-        usage?: {
-          prompt_tokens?: unknown;
-          completion_tokens?: unknown;
-          total_tokens?: unknown;
-        };
-      };
-
-      const rawContent = data?.choices?.[0]?.message?.content;
-      if (typeof rawContent !== 'string' || !rawContent.trim()) {
-        if (attempt + 1 < maxAttempts && !controller.signal.aborted) {
-          continue;
-        }
-        throw new AiClientError(
-          `${providerLabel} returned an empty completion. Try adjusting your instructions and regenerating.`,
-          'AI_MALFORMED_RESPONSE',
-          502,
-          'invalid_response'
-        );
+      if (options.responseFormat === 'json_object') {
+        omitResponseFormat = true;
       }
-
-      const usage: AiUsage = {
-        promptTokens:
-          typeof data?.usage?.prompt_tokens === 'number' ? data.usage.prompt_tokens : null,
-        completionTokens:
-          typeof data?.usage?.completion_tokens === 'number'
-            ? data.usage.completion_tokens
-            : null,
-        totalTokens:
-          typeof data?.usage?.total_tokens === 'number' ? data.usage.total_tokens : null,
-      };
-
-      lastResult = {
-        content: rawContent.trim(),
-        model: typeof data?.model === 'string' && data.model.trim() ? data.model.trim() : model,
-        usage,
-        finishReason:
-          typeof data?.choices?.[0]?.finish_reason === 'string'
-            ? data.choices[0].finish_reason
-            : null,
-        durationMs,
-      };
-      break;
+      if (outcome.finishReason === 'length') {
+        currentMaxTokens = Math.min(4000, Math.max(currentMaxTokens + 800, 2400));
+      }
+      if (
+        outcome.retryReason === 'blank' &&
+        attempt >= 1 &&
+        provider === 'freeai' &&
+        currentModel === 'auto/coding:free'
+      ) {
+        currentModel = 'auto:free';
+        currentMaxTokens = Math.min(4000, Math.max(currentMaxTokens, 2400));
+      }
     }
 
-    if (!lastResult) {
-      throw new AiClientError(
-        `${providerLabel} returned an empty completion.`,
-        'AI_MALFORMED_RESPONSE',
-        502,
-        'invalid_response'
-      );
-    }
-
-    return lastResult;
+    primaryError = new AiClientError(
+      `${providerLabel} returned an empty completion. Try adjusting your instructions and regenerating.`,
+      'AI_MALFORMED_RESPONSE',
+      502,
+      'invalid_response'
+    );
   } catch (err) {
     if (err instanceof AiClientError) {
-      throw err;
-    }
-
-    if (timedOut) {
-      throw new AiClientError(
-        `${providerLabel} request timed out. Please try again.`,
-        'AI_TIMEOUT',
-        504,
-        'timeout'
+      primaryError = err;
+    } else {
+      primaryError = new AiClientError(
+        `Unable to reach the ${providerLabel} service.`,
+        'AI_UPSTREAM_ERROR',
+        502,
+        'upstream_error'
       );
-    }
-
-    if (options.signal?.aborted) {
-      throw new AiClientError(
-        'AI email generation was cancelled.',
-        'AI_CANCELLED',
-        499,
-        'cancelled'
-      );
-    }
-
-    throw new AiClientError(
-      `Unable to reach the ${providerLabel} service.`,
-      'AI_UPSTREAM_ERROR',
-      502,
-      'upstream_error'
-    );
-  } finally {
-    clearTimeout(timer);
-    if (options.signal) {
-      options.signal.removeEventListener('abort', onExternalAbort);
     }
   }
+
+  const canFailOverToGroq =
+    provider === 'freeai' &&
+    Boolean(env.groqApiKey) &&
+    !options.baseUrl &&
+    !options.apiKey &&
+    !options.fetchFn &&
+    !options.signal?.aborted &&
+    primaryError &&
+    (primaryError.category === 'invalid_response' ||
+      primaryError.category === 'rate_limit' ||
+      primaryError.category === 'upstream_error' ||
+      primaryError.category === 'timeout');
+
+  if (canFailOverToGroq) {
+    try {
+      const groqOutcome = await runSingleCompletionAttempt({
+        baseUrl: 'https://api.groq.com/openai/v1',
+        apiKey: env.groqApiKey,
+        provider: 'groq',
+        providerLabel: 'Groq',
+        model: 'llama-3.3-70b-versatile',
+        messages: options.messages,
+        temperature,
+        maxTokens: currentMaxTokens,
+        timeoutMs,
+        responseFormat: options.responseFormat,
+        omitResponseFormat: false,
+        signal: options.signal,
+        fetchImpl,
+      });
+      if (groqOutcome.result) {
+        return groqOutcome.result;
+      }
+    } catch {
+      // Fall through to primaryError if failover fails
+    }
+  }
+
+  throw primaryError;
 }
 
 export interface AiStatusResult {

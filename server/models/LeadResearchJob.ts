@@ -29,6 +29,12 @@ export const PROSPECT_REVIEW_STATUSES = [
 
 export type ProspectReviewStatus = (typeof PROSPECT_REVIEW_STATUSES)[number];
 
+export const RESEARCH_ENRICHMENT_MODES = ['deterministic', 'hybrid', 'ai'] as const;
+export type ResearchEnrichmentMode = (typeof RESEARCH_ENRICHMENT_MODES)[number];
+
+export const DISCOVERY_CATEGORIES = ['businesses', 'creators', 'individuals'] as const;
+export type DiscoveryCategory = (typeof DISCOVERY_CATEGORIES)[number];
+
 export const FIELD_EVIDENCE_STATUSES = [
   'published',
   'search_result',
@@ -38,13 +44,26 @@ export const FIELD_EVIDENCE_STATUSES = [
 
 export type FieldEvidenceStatus = (typeof FIELD_EVIDENCE_STATUSES)[number];
 
+export const REGISTRY_FIELD_STATUSES = [
+  'verified_published',
+  'structured_data',
+  'page_extracted',
+  'snippet',
+  'not_found',
+] as const;
+
+export type RegistryFieldStatus = (typeof REGISTRY_FIELD_STATUSES)[number];
+
 export const EVIDENCE_CONFIDENCE_TIERS = ['high', 'medium', 'low', 'none'] as const;
 
 export type EvidenceConfidenceTier = (typeof EVIDENCE_CONFIDENCE_TIERS)[number];
 
 export interface FieldEvidenceEntry {
   status: FieldEvidenceStatus;
+  registryStatus?: RegistryFieldStatus;
   sourceUrl: string;
+  extractionMethod?: string;
+  extractedAt?: Date;
   note: string;
 }
 
@@ -65,6 +84,17 @@ export interface RelevanceBreakdown {
   evidence: number;
 }
 
+export interface ResearchCandidateChannelMeta {
+  platform?: string;
+  channelId?: string;
+  channelUrl?: string;
+  customUrl?: string;
+  subscriberCount?: number | null;
+  country?: string;
+  externalLinks?: string[];
+  descriptionEmails?: string[];
+}
+
 export interface ResearchCandidateEntry {
   company: string;
   domain: string;
@@ -72,6 +102,10 @@ export interface ResearchCandidateEntry {
   title: string;
   snippet: string;
   searchSourceUrl: string;
+  sourceAdapter?: string;
+  category?: DiscoveryCategory;
+  location?: string;
+  channelMeta?: ResearchCandidateChannelMeta;
   processed: boolean;
 }
 
@@ -87,6 +121,27 @@ export interface ResearchProspectDraftEmail {
   edited: boolean;
 }
 
+export interface ProspectSocialLinks {
+  linkedin?: string;
+  youtube?: string;
+  twitter?: string;
+  instagram?: string;
+  github?: string;
+  other?: string[];
+}
+
+export interface ProspectEmailVerification {
+  status: 'published' | 'extracted' | 'invalid' | 'unverified' | 'unavailable';
+  domain: string;
+  syntaxValid: boolean;
+  isDisposable: boolean;
+  isRoleBased: boolean;
+  dnsStatus: string;
+  hasMx: boolean;
+  mxHosts: string[];
+  note: string;
+}
+
 export interface ResearchProspectSubdoc {
   _id?: mongoose.Types.ObjectId;
   company: string;
@@ -100,18 +155,24 @@ export interface ResearchProspectSubdoc {
   lastName: string;
   role: string;
   email: string;
+  phone?: string;
   emailConfidence: EmailConfidenceLevel;
   emailEvidence: {
     foundOnUrl: string;
     contactType: 'personal' | 'role_based' | 'snippet_only' | 'none';
     verificationNote: string;
   };
+  emailVerification?: ProspectEmailVerification;
   fieldEvidence?: ProspectFieldEvidence;
   evidenceConfidence?: EvidenceConfidenceTier;
   relevanceScore?: number;
   relevanceBreakdown?: RelevanceBreakdown;
   sourceUrls: string[];
   linkedinUrl: string;
+  socialLinks?: ProspectSocialLinks;
+  sourceAdapter?: string;
+  enrichmentModeUsed?: ResearchEnrichmentMode;
+  channelMeta?: ResearchCandidateChannelMeta;
   relevanceNotes: string;
   duplicateStatus: {
     isDuplicate: boolean;
@@ -133,6 +194,8 @@ export interface LeadResearchJobDocument extends Document {
     targetRoles: string[];
     desiredCount: number;
     notes: string;
+    enrichmentMode?: ResearchEnrichmentMode;
+    category?: DiscoveryCategory;
   };
   status: ResearchJobStatus;
   progress: {
@@ -173,6 +236,20 @@ export interface LeadResearchJobDocument extends Document {
   updatedAt: Date;
 }
 
+const ResearchChannelMetaSchema = new Schema<ResearchCandidateChannelMeta>(
+  {
+    platform: { type: String, default: '' },
+    channelId: { type: String, default: '' },
+    channelUrl: { type: String, default: '' },
+    customUrl: { type: String, default: '' },
+    subscriberCount: { type: Number, default: null },
+    country: { type: String, default: '' },
+    externalLinks: { type: [String], default: [] },
+    descriptionEmails: { type: [String], default: [] },
+  },
+  { _id: false }
+);
+
 const ResearchCandidateSchema = new Schema<ResearchCandidateEntry>(
   {
     company: { type: String, default: '', trim: true },
@@ -181,6 +258,10 @@ const ResearchCandidateSchema = new Schema<ResearchCandidateEntry>(
     title: { type: String, default: '', trim: true },
     snippet: { type: String, default: '', trim: true },
     searchSourceUrl: { type: String, default: '', trim: true },
+    sourceAdapter: { type: String, default: '' },
+    category: { type: String, enum: DISCOVERY_CATEGORIES, default: 'businesses' },
+    location: { type: String, default: '' },
+    channelMeta: { type: ResearchChannelMetaSchema, default: undefined },
     processed: { type: Boolean, default: false },
   },
   { _id: false }
@@ -193,7 +274,14 @@ const FieldEvidenceEntrySchema = new Schema<FieldEvidenceEntry>(
       enum: FIELD_EVIDENCE_STATUSES,
       default: 'not_found',
     },
+    registryStatus: {
+      type: String,
+      enum: REGISTRY_FIELD_STATUSES,
+      default: 'not_found',
+    },
     sourceUrl: { type: String, default: '', trim: true, maxlength: 500 },
+    extractionMethod: { type: String, default: '', trim: true, maxlength: 120 },
+    extractedAt: { type: Date },
     note: { type: String, default: '', trim: true, maxlength: 300 },
   },
   { _id: false }
@@ -212,6 +300,7 @@ const ResearchProspectSchema = new Schema<ResearchProspectSubdoc>(
     lastName: { type: String, default: '', trim: true, maxlength: 80 },
     role: { type: String, default: '', trim: true, maxlength: 160 },
     email: { type: String, default: '', trim: true, lowercase: true, maxlength: 254 },
+    phone: { type: String, default: '', trim: true, maxlength: 60 },
     emailConfidence: {
       type: String,
       enum: EMAIL_CONFIDENCE_LEVELS,
@@ -225,6 +314,24 @@ const ResearchProspectSchema = new Schema<ResearchProspectSubdoc>(
         default: 'none',
       },
       verificationNote: { type: String, default: '', trim: true },
+    },
+    emailVerification: {
+      type: {
+        status: {
+          type: String,
+          enum: ['published', 'extracted', 'invalid', 'unverified', 'unavailable'],
+          default: 'unavailable',
+        },
+        domain: { type: String, default: '' },
+        syntaxValid: { type: Boolean, default: false },
+        isDisposable: { type: Boolean, default: false },
+        isRoleBased: { type: Boolean, default: false },
+        dnsStatus: { type: String, default: 'not_checked' },
+        hasMx: { type: Boolean, default: false },
+        mxHosts: { type: [String], default: [] },
+        note: { type: String, default: '' },
+      },
+      default: undefined,
     },
     fieldEvidence: {
       fullName: { type: FieldEvidenceEntrySchema, default: () => ({ status: 'not_found', sourceUrl: '', note: '' }) },
@@ -249,6 +356,17 @@ const ResearchProspectSchema = new Schema<ResearchProspectSubdoc>(
     },
     sourceUrls: { type: [String], default: [] },
     linkedinUrl: { type: String, default: '', trim: true, maxlength: 500 },
+    socialLinks: {
+      linkedin: { type: String, default: '' },
+      youtube: { type: String, default: '' },
+      twitter: { type: String, default: '' },
+      instagram: { type: String, default: '' },
+      github: { type: String, default: '' },
+      other: { type: [String], default: [] },
+    },
+    sourceAdapter: { type: String, default: '' },
+    enrichmentModeUsed: { type: String, enum: RESEARCH_ENRICHMENT_MODES, default: 'deterministic' },
+    channelMeta: { type: ResearchChannelMetaSchema, default: undefined },
     relevanceNotes: { type: String, default: '', trim: true, maxlength: 600 },
     duplicateStatus: {
       isDuplicate: { type: Boolean, default: false },
@@ -294,6 +412,8 @@ const LeadResearchJobSchema = new Schema<LeadResearchJobDocument>(
       targetRoles: { type: [String], default: [] },
       desiredCount: { type: Number, required: true, min: 1, max: 30 },
       notes: { type: String, default: '', trim: true, maxlength: 400 },
+      enrichmentMode: { type: String, enum: RESEARCH_ENRICHMENT_MODES, default: 'deterministic' },
+      category: { type: String, enum: DISCOVERY_CATEGORIES, default: 'businesses' },
     },
     status: {
       type: String,

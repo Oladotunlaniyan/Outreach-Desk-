@@ -613,7 +613,127 @@ async function main() {
     }
   });
 
-  console.log(`\nPhase 3C.2 test summary: ${passed}/10 test groups passed.`);
+  // 8. FreeAI empty completion resilience (omit response_format, content parts, reasoning_content JSON, auto:free fallback)
+  await runTest('11. FreeAI client recovers from blank JSON, array parts, reasoning_content, and auto:free fallback', async () => {
+    // A. Drops response_format on blank completion retry
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const droppedFormatRes = await createAiChatCompletion({
+      apiKey: 'fai_test_key',
+      baseUrl: 'https://www.freeai.com/api/v1',
+      model: 'auto/coding:free',
+      responseFormat: 'json_object',
+      messages: [{ role: 'user', content: 'hi' }],
+      fetchFn: async (_url, init) => {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        seenBodies.push(body);
+        if (seenBodies.length === 1) {
+          return new Response(
+            JSON.stringify({
+              model: 'auto/coding:free',
+              choices: [{ message: { content: '' }, finish_reason: 'stop' }],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            model: 'auto/coding:free',
+            choices: [{ message: { content: '{"recovered":true}' }, finish_reason: 'stop' }],
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    assert.equal(seenBodies.length, 2);
+    assert.ok(seenBodies[0].response_format);
+    assert.equal('response_format' in seenBodies[1], false);
+    assert.equal(droppedFormatRes.content, '{"recovered":true}');
+
+    // B. Extracts text from array content parts
+    const partsRes = await createAiChatCompletion({
+      apiKey: 'fai_test_key',
+      baseUrl: 'https://www.freeai.com/api/v1',
+      model: 'auto/coding:free',
+      responseFormat: 'json_object',
+      messages: [{ role: 'user', content: 'hi' }],
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            model: 'qwen/qwen3-coder',
+            choices: [
+              {
+                message: {
+                  content: [{ type: 'text', text: '{"partsOk":true}' }],
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+          { status: 200 }
+        ),
+    });
+    assert.equal(partsRes.content, '{"partsOk":true}');
+
+    // C. Rescues valid JSON from reasoning_content when content is empty
+    const reasoningRes = await createAiChatCompletion({
+      apiKey: 'fai_test_key',
+      baseUrl: 'https://www.freeai.com/api/v1',
+      model: 'auto/coding:free',
+      responseFormat: 'json_object',
+      messages: [{ role: 'user', content: 'hi' }],
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            model: 'deepseek/deepseek-r1',
+            choices: [
+              {
+                message: {
+                  content: null,
+                  reasoning_content: 'Thinking...\n```json\n{"prospects":[]}\n```',
+                },
+                finish_reason: 'length',
+              },
+            ],
+          }),
+          { status: 200 }
+        ),
+    });
+    assert.equal(reasoningRes.content, '{"prospects":[]}');
+
+    // D. Falls back from auto/coding:free to auto:free on 3rd attempt when first two are blank
+    const fallbackModels: string[] = [];
+    const fallbackRes = await createAiChatCompletion({
+      apiKey: 'fai_test_key',
+      baseUrl: 'https://www.freeai.com/api/v1',
+      model: 'auto/coding:free',
+      responseFormat: 'json_object',
+      messages: [{ role: 'user', content: 'hi' }],
+      fetchFn: async (_url, init) => {
+        const body = JSON.parse(String(init?.body || '{}')) as { model: string };
+        fallbackModels.push(body.model);
+        if (fallbackModels.length < 3) {
+          return new Response(
+            JSON.stringify({
+              model: body.model,
+              choices: [{ message: { content: '   ' }, finish_reason: 'length' }],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            model: 'auto:free',
+            choices: [{ message: { content: '{"viaAutoFree":true}' }, finish_reason: 'stop' }],
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    assert.deepEqual(fallbackModels, ['auto/coding:free', 'auto/coding:free', 'auto:free']);
+    assert.equal(fallbackRes.content, '{"viaAutoFree":true}');
+  });
+
+  console.log(`\nPhase 3C.2 test summary: ${passed}/11 test groups passed.`);
 }
 
 main().catch((err) => {

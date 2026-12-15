@@ -325,6 +325,8 @@ export interface SettingsOverviewResponse {
     jwtSecretConfigured: boolean;
   };
   tavilyConfigured?: boolean;
+  youtubeConfigured?: boolean;
+  researchEnrichmentMode?: 'deterministic' | 'hybrid' | 'ai';
   ai?: {
     provider?: 'freeai' | 'groq' | 'openai_compatible';
     configured: boolean;
@@ -382,6 +384,8 @@ export interface AiStatusResponse {
   baseUrl: string;
   status: 'ready' | 'configured' | 'missing_api_key' | 'invalid_credentials' | 'unreachable';
   message: string;
+  researchEnrichmentMode?: 'deterministic' | 'hybrid' | 'ai';
+  youtubeConfigured?: boolean;
   usageToday: {
     totalRequestsToday: number;
     successfulToday: number;
@@ -956,9 +960,21 @@ export type FieldEvidenceStatus = 'published' | 'search_result' | 'ai_inferred' 
 
 export type EvidenceConfidenceTier = 'high' | 'medium' | 'low' | 'none';
 
+export type ResearchEnrichmentMode = 'deterministic' | 'hybrid' | 'ai';
+export type DiscoveryCategory = 'businesses' | 'creators' | 'individuals';
+export type RegistryFieldStatus =
+  | 'verified_published'
+  | 'structured_data'
+  | 'page_extracted'
+  | 'snippet'
+  | 'not_found';
+
 export interface FieldEvidenceEntry {
   status: FieldEvidenceStatus;
+  registryStatus?: RegistryFieldStatus;
   sourceUrl: string;
+  extractionMethod?: string;
+  extractedAt?: string | null;
   note: string;
 }
 
@@ -991,6 +1007,18 @@ export interface ResearchProspectDraftEmail {
   edited: boolean;
 }
 
+export interface ProspectEmailVerification {
+  status: 'published' | 'extracted' | 'invalid' | 'unverified' | 'unavailable';
+  domain: string;
+  syntaxValid: boolean;
+  isDisposable: boolean;
+  isRoleBased: boolean;
+  dnsStatus: string;
+  hasMx: boolean;
+  mxHosts: string[];
+  note: string;
+}
+
 export interface ResearchProspectItem {
   id: string;
   company: string;
@@ -1004,18 +1032,38 @@ export interface ResearchProspectItem {
   lastName: string;
   role: string;
   email: string;
+  phone?: string;
   emailConfidence: EmailConfidenceLevel;
   emailEvidence: {
     foundOnUrl: string;
     contactType: 'personal' | 'role_based' | 'snippet_only' | 'none';
     verificationNote: string;
   };
+  emailVerification?: ProspectEmailVerification | null;
   fieldEvidence: ProspectFieldEvidence;
   evidenceConfidence: EvidenceConfidenceTier;
   relevanceScore: number;
   relevanceBreakdown: RelevanceBreakdown;
   sourceUrls: string[];
   linkedinUrl: string;
+  socialLinks?: {
+    linkedin?: string;
+    youtube?: string;
+    twitter?: string;
+    instagram?: string;
+    github?: string;
+    other?: string[];
+  } | null;
+  sourceAdapter?: string;
+  enrichmentModeUsed?: ResearchEnrichmentMode;
+  channelMeta?: {
+    platform?: string;
+    channelId?: string;
+    channelUrl?: string;
+    subscriberCount?: number | null;
+    country?: string;
+    externalLinks?: string[];
+  } | null;
   relevanceNotes: string;
   duplicateStatus: {
     isDuplicate: boolean;
@@ -1038,6 +1086,8 @@ export interface ResearchJobItem {
     targetRoles: string[];
     desiredCount: number;
     notes: string;
+    enrichmentMode?: ResearchEnrichmentMode;
+    category?: DiscoveryCategory;
   };
   status: ResearchJobStatus;
   workerActive?: boolean;
