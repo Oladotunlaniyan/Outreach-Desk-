@@ -491,7 +491,7 @@ export function SenderProfileSection({ dbConnected }: SenderProfileSectionProps)
             </h2>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
-            Tell DeepSeek who you are, what you offer, verified proof points, and how you naturally write. All fields are optional—missing details are never invented, and partial profiles work normally.
+            Tell the AI assistant who you are, what you offer, verified proof points, and how you naturally write. All fields are optional—missing details are never invented, and partial profiles work normally.
           </p>
         </div>
 
@@ -835,7 +835,7 @@ export function SenderProfileSection({ dbConnected }: SenderProfileSectionProps)
           {activeTab === 'credibility' && (
             <div className="space-y-5">
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-400">
-                Only list verified, accurate facts you are comfortable referencing in outbound messages. DeepSeek selects at most 1–2 relevant points when helpful and never invents missing metrics.
+                Only list verified, accurate facts you are comfortable referencing in outbound messages. The AI selects at most 1–2 relevant points when helpful and never invents missing metrics.
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -1154,7 +1154,7 @@ export function SenderProfileSection({ dbConnected }: SenderProfileSectionProps)
                 Writing samples ({samples.length}/25)
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Saved samples act strictly as style references (sentence rhythm, warmth, and directness). DeepSeek will not copy sentences verbatim unless you ask.
+                Saved samples act strictly as style references (sentence rhythm, warmth, and directness). The AI will not copy sentences verbatim unless you ask.
               </p>
             </div>
             <button
@@ -1315,7 +1315,7 @@ export function SenderProfileSection({ dbConnected }: SenderProfileSectionProps)
                 No writing samples saved yet
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Add 1–3 real emails or notes you&apos;ve written so DeepSeek can match your natural cadence without sounding templated.
+                Add 1–3 real emails or notes you&apos;ve written so the AI can match your natural cadence without sounding templated.
               </p>
             </div>
           ) : (

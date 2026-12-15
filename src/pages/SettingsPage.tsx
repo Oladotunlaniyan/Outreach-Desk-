@@ -325,39 +325,34 @@ export function SettingsPage({ onMailboxChanged }: SettingsPageProps) {
                 <Sparkles className="h-5 w-5 text-slate-400 shrink-0 mt-0.5" />
                 <div>
                   <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                    {settings?.deepseek?.baseUrl?.includes('freeai.com')
-                      ? 'FreeAI API (AI research & email generation)'
-                      : settings?.deepseek?.baseUrl?.includes('groq.com')
-                        ? 'Groq API (AI research & email generation)'
-                        : settings?.deepseek?.baseUrl &&
-                            !settings.deepseek.baseUrl.includes('api.deepseek.com')
-                          ? 'OpenAI-compatible AI API (research & email generation)'
-                          : 'DeepSeek API (AI research & email generation)'}
+                    {settings?.ai?.baseUrl?.includes('groq.com')
+                      ? 'Groq API (AI research & email generation)'
+                      : settings?.ai?.baseUrl && !settings.ai.baseUrl.includes('freeai.com')
+                        ? 'OpenAI-compatible AI API (research & email generation)'
+                        : 'FreeAI API (AI research & email generation)'}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     Model:{' '}
                     <code className="font-mono">
-                      {settings?.deepseek?.model || 'deepseek-chat'}
+                      {settings?.ai?.model || 'auto/coding:free'}
                     </code>
                     <span aria-hidden="true"> · </span>
                     <code className="font-mono">
-                      {settings?.deepseek?.baseUrl?.includes('freeai.com')
-                        ? 'FREEAI_API_KEY'
-                        : settings?.deepseek?.baseUrl?.includes('groq.com')
-                          ? 'GROQ_API_KEY'
-                          : 'DEEPSEEK_API_KEY'}
+                      {settings?.ai?.baseUrl?.includes('groq.com')
+                        ? 'GROQ_API_KEY'
+                        : 'FREEAI_API_KEY'}
                     </code>{' '}
                     stays strictly server-side
                   </div>
                 </div>
               </div>
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 shrink-0">
-                {settings?.deepseek?.configured ? (
+                {settings?.ai?.configured ? (
                   <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 ) : (
                   <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
                 )}
-                {settings?.deepseek?.configured ? 'Configured' : 'Missing key'}
+                {settings?.ai?.configured ? 'Configured' : 'Missing key'}
               </span>
             </div>
 

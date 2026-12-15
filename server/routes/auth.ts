@@ -35,7 +35,7 @@ authRouter.get('/status', (_req, res) => {
     dbConnected: db.connected,
     dbState: db.state,
     tavilyConfigured: Boolean(env.tavilyApiKey),
-    deepseekConfigured: Boolean(env.deepseekApiKey),
+    aiConfigured: Boolean(env.aiApiKey),
   });
 });
 

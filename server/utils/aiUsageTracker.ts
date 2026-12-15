@@ -1,4 +1,5 @@
 import { getDatabaseStatus } from '../config/db.ts';
+import { getEnvConfig } from '../config/env.ts';
 import {
   AiUsageLog,
   type AiErrorCategory,
@@ -78,6 +79,7 @@ export function resetAiRateLimitForTests(): void {
 }
 
 export interface RecordAiUsageInput {
+  provider?: string;
   generationType: AiGenerationType;
   modelUsed: string;
   inputTokens?: number | null;
@@ -92,11 +94,12 @@ export async function recordAiUsageLog(entry: RecordAiUsageInput): Promise<void>
   try {
     const db = getDatabaseStatus();
     if (!db.connected) return;
+    const env = getEnvConfig();
 
     await AiUsageLog.create({
-      provider: 'deepseek',
+      provider: entry.provider || env.aiProvider || 'freeai',
       generationType: entry.generationType,
-      modelUsed: entry.modelUsed || 'deepseek-chat',
+      modelUsed: entry.modelUsed || env.aiModel || 'auto/coding:free',
       inputTokens:
         typeof entry.inputTokens === 'number' && entry.inputTokens >= 0
           ? entry.inputTokens

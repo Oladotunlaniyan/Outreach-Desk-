@@ -240,20 +240,20 @@ export function AiEmailAssistantPanel({
 
   return (
     <div className="space-y-3">
-      {/* Unconfigured DeepSeek Banner */}
+      {/* Unconfigured AI Banner */}
       {!loadingStatus && aiStatus && !aiStatus.configured && (
         <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
           <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-0.5">
-            <div className="font-semibold">DeepSeek API key not configured</div>
+            <div className="font-semibold">AI API key not configured</div>
             <p className="text-amber-800 dark:text-amber-300">
-              Add <code className="font-mono">DEEPSEEK_API_KEY</code> to your server environment to enable AI drafting and draft improvement. You can still write and send emails manually below.
+              Add <code className="font-mono">FREEAI_API_KEY</code> to your server environment to enable AI drafting and draft improvement. You can still write and send emails manually below.
             </p>
           </div>
         </div>
       )}
 
-      {/* Collapsible DeepSeek Assistant Box */}
+      {/* Collapsible AI Assistant Box */}
       <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 overflow-hidden">
         <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-slate-50 dark:bg-slate-900/70 border-b border-slate-200/80 dark:border-slate-800">
           <button
@@ -262,7 +262,7 @@ export function AiEmailAssistantPanel({
             className="flex items-center gap-2 text-left text-xs font-medium text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
           >
             <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-            <span>Draft with DeepSeek AI</span>
+            <span>Draft with AI</span>
             <span className="text-slate-400 font-normal">
               {aiStatus?.model ? `· ${aiStatus.model}` : ''}
             </span>
@@ -731,7 +731,7 @@ export function AiEmailAssistantPanel({
         {aiBusy && (
           <div className="flex items-center gap-2 text-[11px] text-blue-600 dark:text-blue-400">
             <RefreshCw className="h-3 w-3 animate-spin" />
-            <span>{aiActionLabel || 'Working with DeepSeek...'}</span>
+            <span>{aiActionLabel || 'Working with AI...'}</span>
             <button
               type="button"
               onClick={onCancelAi}

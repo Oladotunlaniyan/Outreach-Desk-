@@ -29,6 +29,42 @@ export const PROSPECT_REVIEW_STATUSES = [
 
 export type ProspectReviewStatus = (typeof PROSPECT_REVIEW_STATUSES)[number];
 
+export const FIELD_EVIDENCE_STATUSES = [
+  'published',
+  'search_result',
+  'ai_inferred',
+  'not_found',
+] as const;
+
+export type FieldEvidenceStatus = (typeof FIELD_EVIDENCE_STATUSES)[number];
+
+export const EVIDENCE_CONFIDENCE_TIERS = ['high', 'medium', 'low', 'none'] as const;
+
+export type EvidenceConfidenceTier = (typeof EVIDENCE_CONFIDENCE_TIERS)[number];
+
+export interface FieldEvidenceEntry {
+  status: FieldEvidenceStatus;
+  sourceUrl: string;
+  note: string;
+}
+
+export interface ProspectFieldEvidence {
+  fullName: FieldEvidenceEntry;
+  role: FieldEvidenceEntry;
+  email: FieldEvidenceEntry;
+  linkedinUrl: FieldEvidenceEntry;
+  businessSummary: FieldEvidenceEntry;
+  location: FieldEvidenceEntry;
+}
+
+export interface RelevanceBreakdown {
+  industry: number;
+  geography: number;
+  partnership: number;
+  decisionMaker: number;
+  evidence: number;
+}
+
 export interface ResearchCandidateEntry {
   company: string;
   domain: string;
@@ -70,6 +106,10 @@ export interface ResearchProspectSubdoc {
     contactType: 'personal' | 'role_based' | 'snippet_only' | 'none';
     verificationNote: string;
   };
+  fieldEvidence?: ProspectFieldEvidence;
+  evidenceConfidence?: EvidenceConfidenceTier;
+  relevanceScore?: number;
+  relevanceBreakdown?: RelevanceBreakdown;
   sourceUrls: string[];
   linkedinUrl: string;
   relevanceNotes: string;
@@ -98,10 +138,14 @@ export interface LeadResearchJobDocument extends Document {
   progress: {
     totalTarget: number;
     discoveredCount: number;
+    companiesDiscoveredCount: number;
+    decisionMakersFoundCount: number;
     verifiedEmailCount: number;
     importedCount: number;
     searchedQueriesCount: number;
     crawledSitesCount: number;
+    topUpRounds: number;
+    maxSearchBudget: number;
     batchSize: number;
     currentBatch: number;
     processedCandidateCount: number;
@@ -142,6 +186,19 @@ const ResearchCandidateSchema = new Schema<ResearchCandidateEntry>(
   { _id: false }
 );
 
+const FieldEvidenceEntrySchema = new Schema<FieldEvidenceEntry>(
+  {
+    status: {
+      type: String,
+      enum: FIELD_EVIDENCE_STATUSES,
+      default: 'not_found',
+    },
+    sourceUrl: { type: String, default: '', trim: true, maxlength: 500 },
+    note: { type: String, default: '', trim: true, maxlength: 300 },
+  },
+  { _id: false }
+);
+
 const ResearchProspectSchema = new Schema<ResearchProspectSubdoc>(
   {
     company: { type: String, required: true, trim: true, maxlength: 160 },
@@ -168,6 +225,27 @@ const ResearchProspectSchema = new Schema<ResearchProspectSubdoc>(
         default: 'none',
       },
       verificationNote: { type: String, default: '', trim: true },
+    },
+    fieldEvidence: {
+      fullName: { type: FieldEvidenceEntrySchema, default: () => ({ status: 'not_found', sourceUrl: '', note: '' }) },
+      role: { type: FieldEvidenceEntrySchema, default: () => ({ status: 'not_found', sourceUrl: '', note: '' }) },
+      email: { type: FieldEvidenceEntrySchema, default: () => ({ status: 'not_found', sourceUrl: '', note: '' }) },
+      linkedinUrl: { type: FieldEvidenceEntrySchema, default: () => ({ status: 'not_found', sourceUrl: '', note: '' }) },
+      businessSummary: { type: FieldEvidenceEntrySchema, default: () => ({ status: 'not_found', sourceUrl: '', note: '' }) },
+      location: { type: FieldEvidenceEntrySchema, default: () => ({ status: 'not_found', sourceUrl: '', note: '' }) },
+    },
+    evidenceConfidence: {
+      type: String,
+      enum: EVIDENCE_CONFIDENCE_TIERS,
+      default: 'none',
+    },
+    relevanceScore: { type: Number, default: 0, min: 0, max: 100 },
+    relevanceBreakdown: {
+      industry: { type: Number, default: 0, min: 0, max: 100 },
+      geography: { type: Number, default: 0, min: 0, max: 100 },
+      partnership: { type: Number, default: 0, min: 0, max: 100 },
+      decisionMaker: { type: Number, default: 0, min: 0, max: 100 },
+      evidence: { type: Number, default: 0, min: 0, max: 100 },
     },
     sourceUrls: { type: [String], default: [] },
     linkedinUrl: { type: String, default: '', trim: true, maxlength: 500 },
@@ -226,10 +304,14 @@ const LeadResearchJobSchema = new Schema<LeadResearchJobDocument>(
     progress: {
       totalTarget: { type: Number, default: 10, min: 1 },
       discoveredCount: { type: Number, default: 0, min: 0 },
+      companiesDiscoveredCount: { type: Number, default: 0, min: 0 },
+      decisionMakersFoundCount: { type: Number, default: 0, min: 0 },
       verifiedEmailCount: { type: Number, default: 0, min: 0 },
       importedCount: { type: Number, default: 0, min: 0 },
       searchedQueriesCount: { type: Number, default: 0, min: 0 },
       crawledSitesCount: { type: Number, default: 0, min: 0 },
+      topUpRounds: { type: Number, default: 0, min: 0 },
+      maxSearchBudget: { type: Number, default: 8, min: 1 },
       batchSize: { type: Number, default: 3, min: 1 },
       currentBatch: { type: Number, default: 0, min: 0 },
       processedCandidateCount: { type: Number, default: 0, min: 0 },

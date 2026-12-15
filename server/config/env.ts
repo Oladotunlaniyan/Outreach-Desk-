@@ -50,41 +50,33 @@ export function getEnvConfig() {
     );
   }
 
-  const freeaiApiKey = cleanEnv(process.env.FREEAI_API_KEY);
+  const freeaiApiKey = cleanEnv(process.env.FREEAI_API_KEY) || cleanEnv(process.env.AI_API_KEY);
   const groqApiKey = cleanEnv(process.env.GROQ_API_KEY);
-  const explicitDeepseekBaseUrl = cleanEnv(process.env.DEEPSEEK_BASE_URL);
-  const explicitDeepseekModel = cleanEnv(process.env.DEEPSEEK_MODEL);
-  const explicitDeepseekKey =
-    cleanEnv(process.env.DEEPSEEK_API_KEY) ||
-    cleanEnv(process.env.DEEPSEEK_KEY) ||
-    cleanEnv(process.env.DEEPSEEK_API) ||
-    cleanEnv(process.env.VITE_DEEPSEEK_API_KEY);
+  const explicitAiBaseUrl = cleanEnv(process.env.FREEAI_BASE_URL) || cleanEnv(process.env.AI_BASE_URL);
+  const explicitAiModel = cleanEnv(process.env.FREEAI_MODEL) || cleanEnv(process.env.AI_MODEL);
 
-  const useFreeAiDefaults = Boolean(freeaiApiKey && !explicitDeepseekBaseUrl);
-  const useGroqDefaults = Boolean(!useFreeAiDefaults && groqApiKey && !explicitDeepseekBaseUrl);
-  const rawDeepseekBaseUrl =
-    explicitDeepseekBaseUrl ||
-    (useFreeAiDefaults
-      ? 'https://www.freeai.com/api/v1'
-      : useGroqDefaults
-        ? 'https://api.groq.com/openai/v1'
-        : 'https://api.deepseek.com');
-  const deepseekBaseUrl = rawDeepseekBaseUrl.replace(/\/+$/, '');
-  const deepseekModel =
-    explicitDeepseekModel ||
-    (useFreeAiDefaults || deepseekBaseUrl.includes('freeai.com')
-      ? 'auto/coding:free'
-      : useGroqDefaults || deepseekBaseUrl.includes('groq.com')
-        ? 'llama-3.3-70b-versatile'
-        : 'deepseek-chat');
-  const deepseekApiKey = useFreeAiDefaults
-    ? freeaiApiKey
-    : useGroqDefaults
-      ? groqApiKey
-      : explicitDeepseekKey || freeaiApiKey || groqApiKey;
+  const useGroqDefaults = Boolean(!freeaiApiKey && groqApiKey && !explicitAiBaseUrl);
+  const rawAiBaseUrl =
+    explicitAiBaseUrl ||
+    (useGroqDefaults ? 'https://api.groq.com/openai/v1' : 'https://www.freeai.com/api/v1');
+  const aiBaseUrl = rawAiBaseUrl.replace(/\/+$/, '');
+  const aiModel =
+    explicitAiModel ||
+    (useGroqDefaults || aiBaseUrl.includes('groq.com')
+      ? 'llama-3.3-70b-versatile'
+      : 'auto/coding:free');
+  const aiApiKey =
+    useGroqDefaults || aiBaseUrl.includes('groq.com')
+      ? groqApiKey || freeaiApiKey
+      : freeaiApiKey || groqApiKey;
+  const aiProvider: 'freeai' | 'groq' | 'openai_compatible' = aiBaseUrl.includes('groq.com')
+    ? 'groq'
+    : aiBaseUrl.includes('freeai.com')
+      ? 'freeai'
+      : 'openai_compatible';
 
-  const rawTimeout = Number(cleanEnv(process.env.DEEPSEEK_TIMEOUT_MS));
-  const deepseekTimeoutMs =
+  const rawTimeout = Number(cleanEnv(process.env.AI_TIMEOUT_MS));
+  const aiTimeoutMs =
     Number.isFinite(rawTimeout) && rawTimeout >= 5000 && rawTimeout <= 60000
       ? Math.round(rawTimeout)
       : 25000;
@@ -101,10 +93,11 @@ export function getEnvConfig() {
     tavilyApiKey: cleanEnv(process.env.TAVILY_API_KEY),
     freeaiConfigured: Boolean(freeaiApiKey),
     groqConfigured: Boolean(groqApiKey),
-    deepseekApiKey,
-    deepseekModel,
-    deepseekBaseUrl,
-    deepseekTimeoutMs,
+    aiProvider,
+    aiApiKey,
+    aiModel,
+    aiBaseUrl,
+    aiTimeoutMs,
     appUrl: cleanEnv(process.env.APP_URL) || 'http://localhost:3000',
     hasExplicitAppUrl: Boolean(cleanEnv(process.env.APP_URL)),
   };

@@ -34,8 +34,10 @@ export const AI_ERROR_CATEGORIES = [
 
 export type AiErrorCategory = (typeof AI_ERROR_CATEGORIES)[number];
 
+export type AiProvider = 'freeai' | 'groq' | 'openai_compatible';
+
 export interface AiUsageLogDocument extends Document {
-  provider: 'deepseek';
+  provider: string;
   generationType: AiGenerationType;
   modelUsed: string;
   inputTokens: number | null;
@@ -52,8 +54,8 @@ const AiUsageLogSchema = new Schema<AiUsageLogDocument>(
   {
     provider: {
       type: String,
-      enum: ['deepseek'],
-      default: 'deepseek',
+      trim: true,
+      default: 'freeai',
       required: true,
     },
     generationType: {

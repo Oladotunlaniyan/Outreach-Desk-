@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { getDatabaseStatus } from '../config/db.ts';
+import { getEnvConfig } from '../config/env.ts';
 import {
   EmailMessage,
   Lead,
@@ -10,11 +11,11 @@ import {
 } from '../models/index.ts';
 import { recordAiUsageLog } from './aiUsageTracker.ts';
 import {
-  DeepSeekClientError,
-  createDeepSeekChatCompletion,
-  type DeepSeekCompletionOptions,
-  type DeepSeekCompletionResult,
-} from './deepseekClient.ts';
+  AiClientError,
+  createAiChatCompletion,
+  type AiCompletionOptions,
+  type AiCompletionResult,
+} from './aiClient.ts';
 import { stripHtmlTags } from './emailValidation.ts';
 import { sanitizeEmailHtml, textToBasicEmailHtml } from './htmlSanitizer.ts';
 import type { SenderProfileDataShape } from './senderProfileValidation.ts';
@@ -281,7 +282,7 @@ export interface GeneratedEmailOutput {
   personalizationNotes: string[];
   missingInformation: string[];
   meta: {
-    provider: 'deepseek';
+    provider: string;
     model: string;
     usage: {
       promptTokens: number | null;
@@ -305,7 +306,7 @@ export interface CtaSuggestion {
 }
 
 export interface EmailGeneratorDeps {
-  completionFn?: (options: DeepSeekCompletionOptions) => Promise<DeepSeekCompletionResult>;
+  completionFn?: (options: AiCompletionOptions) => Promise<AiCompletionResult>;
   signal?: AbortSignal;
   senderProfileOverride?: SenderProfileDataShape | null;
   skipUsageLogging?: boolean;
@@ -462,8 +463,8 @@ function parseJsonFromModelContent(rawContent: string): unknown {
     }
   }
 
-  throw new DeepSeekClientError(
-    'DeepSeek returned malformed JSON that could not be validated.',
+  throw new AiClientError(
+    'AI returned malformed JSON that could not be validated.',
     'AI_MALFORMED_RESPONSE',
     502,
     'invalid_response'
@@ -1134,13 +1135,14 @@ function buildGenerationTemperature(
 
 async function executeStructuredCompletion<T>(
   generationType: AiGenerationType,
-  messages: DeepSeekCompletionOptions['messages'],
+  messages: AiCompletionOptions['messages'],
   outputSchema: z.ZodType<T>,
   options: { temperature?: number; maxTokens?: number },
   deps: EmailGeneratorDeps
-): Promise<{ parsed: T; result: DeepSeekCompletionResult }> {
-  const completionFn = deps.completionFn ?? createDeepSeekChatCompletion;
+): Promise<{ parsed: T; result: AiCompletionResult }> {
+  const completionFn = deps.completionFn ?? createAiChatCompletion;
   const startedAt = Date.now();
+  const env = getEnvConfig();
 
   try {
     const result = await completionFn({
@@ -1154,8 +1156,8 @@ async function executeStructuredCompletion<T>(
     const rawJson = parseJsonFromModelContent(result.content);
     const validated = outputSchema.safeParse(rawJson);
     if (!validated.success) {
-      throw new DeepSeekClientError(
-        'DeepSeek response did not match the expected structured email schema.',
+      throw new AiClientError(
+        'AI response did not match the expected structured email schema.',
         'AI_MALFORMED_RESPONSE',
         502,
         'invalid_response'
@@ -1164,6 +1166,7 @@ async function executeStructuredCompletion<T>(
 
     if (!deps.skipUsageLogging) {
       await recordAiUsageLog({
+        provider: env.aiProvider,
         generationType,
         modelUsed: result.model,
         inputTokens: result.usage.promptTokens,
@@ -1179,18 +1182,20 @@ async function executeStructuredCompletion<T>(
   } catch (err) {
     const durationMs = Date.now() - startedAt;
     if (!deps.skipUsageLogging) {
-      if (err instanceof DeepSeekClientError) {
+      if (err instanceof AiClientError) {
         await recordAiUsageLog({
+          provider: env.aiProvider,
           generationType,
-          modelUsed: 'deepseek-chat',
+          modelUsed: env.aiModel || 'auto/coding:free',
           status: 'error',
           errorCategory: err.category,
           durationMs,
         });
       } else {
         await recordAiUsageLog({
+          provider: env.aiProvider,
           generationType,
-          modelUsed: 'deepseek-chat',
+          modelUsed: env.aiModel || 'auto/coding:free',
           status: 'error',
           errorCategory: 'upstream_error',
           durationMs,
@@ -1203,7 +1208,7 @@ async function executeStructuredCompletion<T>(
 
 function finalizeGeneratedEmail(
   raw: z.infer<typeof generatedEmailOutputSchema>,
-  result: DeepSeekCompletionResult,
+  result: AiCompletionResult,
   extraMissingWarnings: string[] = [],
   fallbackSubject = 'Quick note',
   senderMeta: { senderProfileUsed?: boolean; writingSamplesUsedCount?: number } = {}
@@ -1224,7 +1229,7 @@ function finalizeGeneratedEmail(
     personalizationNotes: raw.personalizationNotes,
     missingInformation: mergedMissing,
     meta: {
-      provider: 'deepseek',
+      provider: getEnvConfig().aiProvider,
       model: result.model,
       usage: result.usage,
       durationMs: result.durationMs,
@@ -1606,7 +1611,7 @@ Output a JSON object with this exact structure:
   return {
     suggestions: uniqueSuggestions,
     meta: {
-      provider: 'deepseek',
+      provider: getEnvConfig().aiProvider,
       model: result.model,
       usage: result.usage,
       durationMs: result.durationMs,
@@ -1709,7 +1714,7 @@ Output a JSON object with this exact structure:
   return {
     suggestions: uniqueSuggestions,
     meta: {
-      provider: 'deepseek',
+      provider: getEnvConfig().aiProvider,
       model: result.model,
       usage: result.usage,
       durationMs: result.durationMs,

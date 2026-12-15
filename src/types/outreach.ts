@@ -44,7 +44,7 @@ export interface AuthStatusResponse {
   dbConnected: boolean;
   dbState: DatabaseConnectionState;
   tavilyConfigured?: boolean;
-  deepseekConfigured?: boolean;
+  aiConfigured?: boolean;
 }
 
 export interface LoginResponse {
@@ -325,7 +325,8 @@ export interface SettingsOverviewResponse {
     jwtSecretConfigured: boolean;
   };
   tavilyConfigured?: boolean;
-  deepseek?: {
+  ai?: {
+    provider?: 'freeai' | 'groq' | 'openai_compatible';
     configured: boolean;
     model: string;
     baseUrl: string;
@@ -374,7 +375,7 @@ export type AiRewriteAction =
   | 'change_tone';
 
 export interface AiStatusResponse {
-  provider: 'deepseek';
+  provider: 'freeai' | 'groq' | 'openai_compatible';
   configured: boolean;
   available: boolean;
   model: string;
@@ -395,7 +396,7 @@ export interface AiGeneratedEmailDraft {
   personalizationNotes: string[];
   missingInformation: string[];
   meta: {
-    provider: 'deepseek';
+    provider: string;
     model: string;
     usage: {
       promptTokens: number | null;
@@ -951,6 +952,33 @@ export type EmailConfidenceLevel =
 
 export type ProspectReviewStatus = 'pending' | 'approved' | 'rejected' | 'imported';
 
+export type FieldEvidenceStatus = 'published' | 'search_result' | 'ai_inferred' | 'not_found';
+
+export type EvidenceConfidenceTier = 'high' | 'medium' | 'low' | 'none';
+
+export interface FieldEvidenceEntry {
+  status: FieldEvidenceStatus;
+  sourceUrl: string;
+  note: string;
+}
+
+export interface ProspectFieldEvidence {
+  fullName: FieldEvidenceEntry;
+  role: FieldEvidenceEntry;
+  email: FieldEvidenceEntry;
+  linkedinUrl: FieldEvidenceEntry;
+  businessSummary: FieldEvidenceEntry;
+  location: FieldEvidenceEntry;
+}
+
+export interface RelevanceBreakdown {
+  industry: number;
+  geography: number;
+  partnership: number;
+  decisionMaker: number;
+  evidence: number;
+}
+
 export interface ResearchProspectDraftEmail {
   subject: string;
   text: string;
@@ -982,6 +1010,10 @@ export interface ResearchProspectItem {
     contactType: 'personal' | 'role_based' | 'snippet_only' | 'none';
     verificationNote: string;
   };
+  fieldEvidence: ProspectFieldEvidence;
+  evidenceConfidence: EvidenceConfidenceTier;
+  relevanceScore: number;
+  relevanceBreakdown: RelevanceBreakdown;
   sourceUrls: string[];
   linkedinUrl: string;
   relevanceNotes: string;
@@ -1008,13 +1040,18 @@ export interface ResearchJobItem {
     notes: string;
   };
   status: ResearchJobStatus;
+  workerActive?: boolean;
   progress: {
     totalTarget: number;
     discoveredCount: number;
+    companiesDiscoveredCount: number;
+    decisionMakersFoundCount: number;
     verifiedEmailCount: number;
     importedCount: number;
     searchedQueriesCount: number;
     crawledSitesCount: number;
+    topUpRounds: number;
+    maxSearchBudget: number;
     batchSize: number;
     currentBatch: number;
     processedCandidateCount: number;

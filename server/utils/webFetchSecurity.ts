@@ -44,6 +44,8 @@ export interface SafeHttpFetchResult {
   redirectLocation?: string;
 }
 
+const ALLOWED_HTTP_PORTS = new Set(['', '80', '443']);
+
 export function validatePublicHttpUrl(
   rawUrl: string
 ): { ok: true; url: URL } | { ok: false; error: string } {
@@ -67,9 +69,13 @@ export function validatePublicHttpUrl(
     return { ok: false, error: 'Embedded URL credentials are not permitted.' };
   }
 
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) {
-    return { ok: false, error: 'URL hostname is missing.' };
+  if (!ALLOWED_HTTP_PORTS.has(parsed.port)) {
+    return { ok: false, error: 'Non-standard HTTP ports are blocked.' };
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!host || /[\s\u0000-\u001f]/.test(host)) {
+    return { ok: false, error: 'URL hostname is missing or malformed.' };
   }
 
   if (net.isIP(host) !== 0) {
@@ -86,7 +92,7 @@ export function validatePublicHttpUrl(
     return { ok: false, error: 'Local or internal hostnames are blocked.' };
   }
 
-  const labels = host.split('.');
+  const labels = host.split('.').filter(Boolean);
   if (labels.length < 2 || /^\d+$/.test(labels[labels.length - 1])) {
     return { ok: false, error: 'Hostname must be a public domain.' };
   }
@@ -97,15 +103,18 @@ export function validatePublicHttpUrl(
 export async function assertPublicHttpTarget(
   rawUrl: string,
   lookupFn: SafeHttpFetchOptions['lookupFn'] = (h, opts) => dns.lookup(h, opts)
-): Promise<{ ok: true; url: URL } | { ok: false; error: string; code: string }> {
+): Promise<
+  | { ok: true; url: URL; resolvedAddresses: string[] }
+  | { ok: false; error: string; code: string }
+> {
   const checked = validatePublicHttpUrl(rawUrl);
   if (!checked.ok) {
     return { ok: false, error: checked.error, code: 'INVALID_PUBLIC_URL' };
   }
 
-  const host = checked.url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = checked.url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (net.isIP(host) !== 0) {
-    return { ok: true, url: checked.url };
+    return { ok: true, url: checked.url, resolvedAddresses: [host] };
   }
 
   let records: Array<{ address: string; family: number }>;
@@ -119,17 +128,19 @@ export async function assertPublicHttpTarget(
     return { ok: false, error: `No DNS records found for "${host}".`, code: 'DNS_FAILED' };
   }
 
+  const resolvedAddresses: string[] = [];
   for (const record of records) {
-    if (isDisallowedIpAddress(record.address)) {
+    if (!record?.address || isDisallowedIpAddress(record.address)) {
       return {
         ok: false,
         error: `Hostname "${host}" resolved to a restricted network address.`,
         code: 'SSRF_BLOCKED',
       };
     }
+    resolvedAddresses.push(record.address);
   }
 
-  return { ok: true, url: checked.url };
+  return { ok: true, url: checked.url, resolvedAddresses };
 }
 
 async function readResponseWithLimit(response: Response, maxBytes: number): Promise<string> {
@@ -184,12 +195,19 @@ export async function fetchSafePublicUrl(
   const fetchImpl = options.fetchFn ?? fetch;
 
   let currentUrl = rawUrl;
+  const visitedUrls = new Set<string>();
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
     const targetCheck = await assertPublicHttpTarget(currentUrl, options.lookupFn);
     if (!targetCheck.ok) {
       throw new Error(targetCheck.error);
     }
+
+    const canonicalUrl = targetCheck.url.toString();
+    if (visitedUrls.has(canonicalUrl)) {
+      throw new Error('Redirect loop detected.');
+    }
+    visitedUrls.add(canonicalUrl);
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -204,7 +222,7 @@ export async function fetchSafePublicUrl(
     }
 
     try {
-      const res = await fetchImpl(targetCheck.url.toString(), {
+      const res = await fetchImpl(canonicalUrl, {
         method: options.method ?? 'GET',
         redirect: 'manual',
         headers: {
@@ -219,11 +237,12 @@ export async function fetchSafePublicUrl(
 
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
+        await res.body?.cancel().catch(() => {});
         if (!loc) {
           return {
             ok: false,
             status: res.status,
-            finalUrl: targetCheck.url.toString(),
+            finalUrl: canonicalUrl,
             contentType: res.headers.get('content-type') || '',
             body: '',
           };
@@ -232,22 +251,38 @@ export async function fetchSafePublicUrl(
           return {
             ok: false,
             status: res.status,
-            finalUrl: targetCheck.url.toString(),
+            finalUrl: canonicalUrl,
             contentType: res.headers.get('content-type') || '',
             body: '',
             redirectLocation: loc,
           };
         }
-        currentUrl = new URL(loc, targetCheck.url).toString();
+
+        let resolvedNext: URL;
+        try {
+          resolvedNext = new URL(loc, targetCheck.url);
+        } catch {
+          throw new Error('Invalid redirect target URL.');
+        }
+
+        if (resolvedNext.protocol !== 'http:' && resolvedNext.protocol !== 'https:') {
+          throw new Error('Unsafe redirect protocol blocked.');
+        }
+        if (resolvedNext.username || resolvedNext.password) {
+          throw new Error('Redirect with embedded credentials blocked.');
+        }
+
+        currentUrl = resolvedNext.toString();
         continue;
       }
 
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (options.method === 'HEAD') {
+        await res.body?.cancel().catch(() => {});
         return {
           ok: res.ok,
           status: res.status,
-          finalUrl: targetCheck.url.toString(),
+          finalUrl: canonicalUrl,
           contentType,
           body: '',
         };
@@ -262,10 +297,11 @@ export async function fetchSafePublicUrl(
         contentType.includes('application/xml');
 
       if (!isTextLike) {
+        await res.body?.cancel().catch(() => {});
         return {
           ok: false,
           status: res.status,
-          finalUrl: targetCheck.url.toString(),
+          finalUrl: canonicalUrl,
           contentType,
           body: '',
         };
@@ -275,7 +311,7 @@ export async function fetchSafePublicUrl(
       return {
         ok: res.ok,
         status: res.status,
-        finalUrl: targetCheck.url.toString(),
+        finalUrl: canonicalUrl,
         contentType,
         body,
       };

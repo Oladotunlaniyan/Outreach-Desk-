@@ -132,7 +132,7 @@ export function EmailComposer({
   const [error, setError] = useState<string | null>(null);
   const [isAmbiguousError, setIsAmbiguousError] = useState(false);
 
-  // Phase 3C: DeepSeek AI drafting & improvement state
+  // Phase 3C: AI drafting & improvement state
   const [aiStatus, setAiStatus] = useState<AiStatusResponse | null>(null);
   const [loadingAiStatus, setLoadingAiStatus] = useState(false);
   const [aiExpanded, setAiExpanded] = useState(false);
@@ -387,7 +387,7 @@ export function EmailComposer({
         return;
       }
       setAiError(
-        err instanceof ApiError ? err.message : 'Unable to generate email draft with DeepSeek.'
+        err instanceof ApiError ? err.message : 'Unable to generate email draft with AI.'
       );
     } finally {
       if (aiAbortRef.current === controller) {
@@ -980,7 +980,7 @@ export function EmailComposer({
                   />
                 </div>
 
-                {/* DeepSeek AI Email Assistant */}
+                {/* AI Email Assistant */}
                 <AiEmailAssistantPanel
                   aiStatus={aiStatus}
                   loadingStatus={loadingAiStatus}

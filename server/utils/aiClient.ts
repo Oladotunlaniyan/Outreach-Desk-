@@ -1,13 +1,13 @@
 import { getEnvConfig } from '../config/env.ts';
-import type { AiErrorCategory } from '../models/index.ts';
+import type { AiErrorCategory, AiProvider } from '../models/index.ts';
 
-export interface DeepSeekChatMessage {
+export interface AiChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
 }
 
-export interface DeepSeekCompletionOptions {
-  messages: DeepSeekChatMessage[];
+export interface AiCompletionOptions {
+  messages: AiChatMessage[];
   model?: string;
   temperature?: number;
   maxTokens?: number;
@@ -20,21 +20,21 @@ export interface DeepSeekCompletionOptions {
   fetchFn?: typeof fetch;
 }
 
-export interface DeepSeekUsage {
+export interface AiUsage {
   promptTokens: number | null;
   completionTokens: number | null;
   totalTokens: number | null;
 }
 
-export interface DeepSeekCompletionResult {
+export interface AiCompletionResult {
   content: string;
   model: string;
-  usage: DeepSeekUsage;
+  usage: AiUsage;
   finishReason: string | null;
   durationMs: number;
 }
 
-export class DeepSeekClientError extends Error {
+export class AiClientError extends Error {
   code: string;
   httpStatus: number;
   category: AiErrorCategory;
@@ -48,7 +48,7 @@ export class DeepSeekClientError extends Error {
     retryAfterSeconds?: number
   ) {
     super(message);
-    this.name = 'DeepSeekClientError';
+    this.name = 'AiClientError';
     this.code = code;
     this.httpStatus = httpStatus;
     this.category = category;
@@ -87,8 +87,8 @@ function validateBaseUrl(rawBaseUrl: string): string {
   try {
     parsed = new URL(cleaned);
   } catch {
-    throw new DeepSeekClientError(
-      'DEEPSEEK_BASE_URL is not a valid URL.',
+    throw new AiClientError(
+      'AI_BASE_URL is not a valid URL.',
       'AI_CONFIG_INVALID',
       500,
       'upstream_error'
@@ -96,8 +96,8 @@ function validateBaseUrl(rawBaseUrl: string): string {
   }
 
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new DeepSeekClientError(
-      'DEEPSEEK_BASE_URL must use HTTPS.',
+    throw new AiClientError(
+      'AI_BASE_URL must use HTTPS.',
       'AI_CONFIG_INVALID',
       500,
       'upstream_error'
@@ -107,13 +107,26 @@ function validateBaseUrl(rawBaseUrl: string): string {
   return cleaned;
 }
 
-export async function createDeepSeekChatCompletion(
-  options: DeepSeekCompletionOptions
-): Promise<DeepSeekCompletionResult> {
+function resolveProviderFromUrl(baseUrl: string): AiProvider {
+  if (baseUrl.includes('groq.com')) return 'groq';
+  if (baseUrl.includes('freeai.com')) return 'freeai';
+  return 'openai_compatible';
+}
+
+function getProviderLabel(provider: AiProvider): string {
+  if (provider === 'groq') return 'Groq';
+  if (provider === 'freeai') return 'FreeAI';
+  return 'AI API';
+}
+
+export async function createAiChatCompletion(
+  options: AiCompletionOptions
+): Promise<AiCompletionResult> {
   const env = getEnvConfig();
-  const apiKey = (options.apiKey ?? env.deepseekApiKey).trim();
-  const model = (options.model ?? env.deepseekModel).trim() || 'deepseek-chat';
-  const baseUrl = validateBaseUrl(options.baseUrl ?? env.deepseekBaseUrl);
+  const apiKey = (options.apiKey ?? env.aiApiKey).trim();
+  const model = (options.model ?? env.aiModel).trim() || 'auto/coding:free';
+  const baseUrl = validateBaseUrl(options.baseUrl ?? env.aiBaseUrl);
+  const providerLabel = getProviderLabel(resolveProviderFromUrl(baseUrl));
   const temperature =
     typeof options.temperature === 'number'
       ? Math.min(2.0, Math.max(0, options.temperature))
@@ -125,11 +138,11 @@ export async function createDeepSeekChatCompletion(
   const timeoutMs =
     typeof options.timeoutMs === 'number'
       ? Math.min(60000, Math.max(1000, options.timeoutMs))
-      : env.deepseekTimeoutMs;
+      : env.aiTimeoutMs;
 
   if (!apiKey) {
-    throw new DeepSeekClientError(
-      'DeepSeek API key is not configured on the server. Set DEEPSEEK_API_KEY in environment secrets to enable AI email generation.',
+    throw new AiClientError(
+      'AI API key is not configured on the server. Set FREEAI_API_KEY in environment secrets to enable AI drafting and lead research.',
       'AI_NOT_CONFIGURED',
       503,
       'missing_api_key'
@@ -152,7 +165,7 @@ export async function createDeepSeekChatCompletion(
   if (options.signal) {
     if (options.signal.aborted) {
       clearTimeout(timer);
-      throw new DeepSeekClientError(
+      throw new AiClientError(
         'AI email generation was cancelled.',
         'AI_CANCELLED',
         499,
@@ -167,7 +180,7 @@ export async function createDeepSeekChatCompletion(
     options.responseFormat === 'json_object' && options.retryOnBlankJson !== false ? 2 : 1;
 
   try {
-    let lastResult: DeepSeekCompletionResult | null = null;
+    let lastResult: AiCompletionResult | null = null;
     let omitResponseFormat = false;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -200,8 +213,8 @@ export async function createDeepSeekChatCompletion(
         const upstreamMsg = parseUpstreamErrorMessage(rawErrorText, apiKey).toLowerCase();
 
         if (response.status === 401 || response.status === 403) {
-          throw new DeepSeekClientError(
-            'AI API key was rejected. Verify your configured API key on the server.',
+          throw new AiClientError(
+            `${providerLabel} API key was rejected. Verify your configured API key on the server.`,
             'AI_INVALID_CREDENTIALS',
             502,
             'auth_error'
@@ -209,8 +222,8 @@ export async function createDeepSeekChatCompletion(
         }
 
         if (response.status === 402) {
-          throw new DeepSeekClientError(
-            'AI API account has insufficient balance. Top up your balance or switch to a free provider.',
+          throw new AiClientError(
+            `${providerLabel} account has insufficient balance or quota.`,
             'AI_INSUFFICIENT_BALANCE',
             402,
             'insufficient_balance'
@@ -220,8 +233,8 @@ export async function createDeepSeekChatCompletion(
         if (response.status === 429) {
           const retryHeader = response.headers.get('retry-after');
           const retryAfterSeconds = retryHeader ? Number(retryHeader) || 15 : 15;
-          throw new DeepSeekClientError(
-            'AI API rate limit reached. Wait a moment before retrying.',
+          throw new AiClientError(
+            `${providerLabel} rate limit reached. Wait a moment before retrying.`,
             'AI_RATE_LIMITED',
             429,
             'rate_limit',
@@ -235,7 +248,7 @@ export async function createDeepSeekChatCompletion(
             (upstreamMsg.includes('model') || upstreamMsg.includes('not exist')));
 
         if (isModelError) {
-          throw new DeepSeekClientError(
+          throw new AiClientError(
             `Configured AI model "${model}" is unavailable or unsupported.`,
             'AI_MODEL_UNAVAILABLE',
             502,
@@ -248,26 +261,22 @@ export async function createDeepSeekChatCompletion(
           options.responseFormat === 'json_object' &&
           !omitResponseFormat &&
           attempt + 1 < maxAttempts &&
-          !controller.signal.aborted &&
-          (upstreamMsg.includes('response_format') ||
-            upstreamMsg.includes('json_object') ||
-            upstreamMsg.includes('unsupported') ||
-            !baseUrl.includes('api.deepseek.com'))
+          !controller.signal.aborted
         ) {
           omitResponseFormat = true;
           continue;
         }
 
         if (response.status >= 500) {
-          throw new DeepSeekClientError(
-            'AI service is temporarily unavailable. Please try again shortly.',
+          throw new AiClientError(
+            `${providerLabel} service is temporarily unavailable. Please try again shortly.`,
             'AI_UPSTREAM_ERROR',
             502,
             'upstream_error'
           );
         }
 
-        throw new DeepSeekClientError(
+        throw new AiClientError(
           'AI request could not be completed. Check your prompt inputs and try again.',
           'AI_REQUEST_FAILED',
           502,
@@ -279,8 +288,8 @@ export async function createDeepSeekChatCompletion(
       try {
         json = await response.json();
       } catch {
-        throw new DeepSeekClientError(
-          'DeepSeek returned an unreadable response.',
+        throw new AiClientError(
+          `${providerLabel} returned an unreadable response.`,
           'AI_MALFORMED_RESPONSE',
           502,
           'invalid_response'
@@ -305,15 +314,15 @@ export async function createDeepSeekChatCompletion(
         if (attempt + 1 < maxAttempts && !controller.signal.aborted) {
           continue;
         }
-        throw new DeepSeekClientError(
-          'DeepSeek returned an empty completion. Try adjusting your instructions and regenerating.',
+        throw new AiClientError(
+          `${providerLabel} returned an empty completion. Try adjusting your instructions and regenerating.`,
           'AI_MALFORMED_RESPONSE',
           502,
           'invalid_response'
         );
       }
 
-      const usage: DeepSeekUsage = {
+      const usage: AiUsage = {
         promptTokens:
           typeof data?.usage?.prompt_tokens === 'number' ? data.usage.prompt_tokens : null,
         completionTokens:
@@ -338,8 +347,8 @@ export async function createDeepSeekChatCompletion(
     }
 
     if (!lastResult) {
-      throw new DeepSeekClientError(
-        'DeepSeek returned an empty completion.',
+      throw new AiClientError(
+        `${providerLabel} returned an empty completion.`,
         'AI_MALFORMED_RESPONSE',
         502,
         'invalid_response'
@@ -348,13 +357,13 @@ export async function createDeepSeekChatCompletion(
 
     return lastResult;
   } catch (err) {
-    if (err instanceof DeepSeekClientError) {
+    if (err instanceof AiClientError) {
       throw err;
     }
 
     if (timedOut) {
-      throw new DeepSeekClientError(
-        'DeepSeek API request timed out. Please try again.',
+      throw new AiClientError(
+        `${providerLabel} request timed out. Please try again.`,
         'AI_TIMEOUT',
         504,
         'timeout'
@@ -362,7 +371,7 @@ export async function createDeepSeekChatCompletion(
     }
 
     if (options.signal?.aborted) {
-      throw new DeepSeekClientError(
+      throw new AiClientError(
         'AI email generation was cancelled.',
         'AI_CANCELLED',
         499,
@@ -370,8 +379,8 @@ export async function createDeepSeekChatCompletion(
       );
     }
 
-    throw new DeepSeekClientError(
-      'Unable to reach the DeepSeek API service.',
+    throw new AiClientError(
+      `Unable to reach the ${providerLabel} service.`,
       'AI_UPSTREAM_ERROR',
       502,
       'upstream_error'
@@ -384,8 +393,8 @@ export async function createDeepSeekChatCompletion(
   }
 }
 
-export interface DeepSeekStatusResult {
-  provider: 'deepseek';
+export interface AiStatusResult {
+  provider: AiProvider;
   configured: boolean;
   available: boolean;
   model: string;
@@ -394,40 +403,42 @@ export interface DeepSeekStatusResult {
   message: string;
 }
 
-export async function getDeepSeekStatus(options?: {
+export async function getAiStatus(options?: {
   probe?: boolean;
   fetchFn?: typeof fetch;
   apiKey?: string;
   model?: string;
   baseUrl?: string;
-}): Promise<DeepSeekStatusResult> {
+}): Promise<AiStatusResult> {
   const env = getEnvConfig();
-  const apiKey = (options?.apiKey ?? env.deepseekApiKey).trim();
-  const model = (options?.model ?? env.deepseekModel).trim() || 'deepseek-chat';
-  const baseUrl = (options?.baseUrl ?? env.deepseekBaseUrl).trim().replace(/\/+$/, '');
+  const apiKey = (options?.apiKey ?? env.aiApiKey).trim();
+  const model = (options?.model ?? env.aiModel).trim() || 'auto/coding:free';
+  const baseUrl = (options?.baseUrl ?? env.aiBaseUrl).trim().replace(/\/+$/, '');
+  const provider = resolveProviderFromUrl(baseUrl);
+  const providerLabel = getProviderLabel(provider);
 
   if (!apiKey) {
     return {
-      provider: 'deepseek',
+      provider,
       configured: false,
       available: false,
       model,
       baseUrl,
       status: 'missing_api_key',
       message:
-        'DEEPSEEK_API_KEY is not configured. Add it to your server secrets to enable AI email generation.',
+        'FREEAI_API_KEY is not configured. Add it to your server secrets to enable AI drafting and lead research.',
     };
   }
 
   if (!options?.probe) {
     return {
-      provider: 'deepseek',
+      provider,
       configured: true,
       available: true,
       model,
       baseUrl,
       status: 'configured',
-      message: `DeepSeek is configured (model: ${model}).`,
+      message: `${providerLabel} is configured (model: ${model}).`,
     };
   }
 
@@ -447,49 +458,49 @@ export async function getDeepSeekStatus(options?: {
 
       if (res.status === 401 || res.status === 403) {
         return {
-          provider: 'deepseek',
+          provider,
           configured: true,
           available: false,
           model,
           baseUrl,
           status: 'invalid_credentials',
-          message: 'DeepSeek rejected the configured API key.',
+          message: `${providerLabel} rejected the configured API key.`,
         };
       }
 
       if (!res.ok) {
         return {
-          provider: 'deepseek',
+          provider,
           configured: true,
           available: false,
           model,
           baseUrl,
           status: 'unreachable',
-          message: `DeepSeek connectivity check returned HTTP ${res.status}.`,
+          message: `${providerLabel} connectivity check returned HTTP ${res.status}.`,
         };
       }
 
       return {
-        provider: 'deepseek',
+        provider,
         configured: true,
         available: true,
         model,
         baseUrl,
         status: 'ready',
-        message: `DeepSeek API is reachable and authenticated (model: ${model}).`,
+        message: `${providerLabel} API is reachable and authenticated (model: ${model}).`,
       };
     } finally {
       clearTimeout(timer);
     }
   } catch {
     return {
-      provider: 'deepseek',
+      provider,
       configured: true,
       available: false,
       model,
       baseUrl,
       status: 'unreachable',
-      message: 'Could not reach the DeepSeek API endpoint.',
+      message: `Could not reach the ${providerLabel} API endpoint.`,
     };
   }
 }

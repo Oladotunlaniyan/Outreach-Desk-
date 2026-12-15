@@ -18,7 +18,7 @@ import { signAuthToken } from '../middleware/auth.ts';
 import { AiUsageLog, EmailMessage, Lead, SenderProfile } from '../models/index.ts';
 import { senderProfileRouter } from '../routes/senderProfile.ts';
 import { resetAiRateLimitForTests } from '../utils/aiUsageTracker.ts';
-import { createDeepSeekChatCompletion } from '../utils/deepseekClient.ts';
+import { createAiChatCompletion } from '../utils/aiClient.ts';
 import {
   buildPrioritizedSenderBrief,
   buildSafeSenderContext,
@@ -309,7 +309,7 @@ async function main() {
           personalizationNotes: ['Used sender profile'],
           missingInformation: [],
         }),
-        model: 'deepseek-chat',
+        model: 'auto/coding:free',
         usage: { promptTokens: 400, completionTokens: 80, totalTokens: 480 },
         finishReason: 'stop',
         durationMs: 120,
@@ -406,7 +406,7 @@ async function main() {
             personalizationNotes: ['Removed fluff'],
             missingInformation: [],
           }),
-          model: 'deepseek-chat',
+          model: 'auto/coding:free',
           usage: { promptTokens: 200, completionTokens: 60, totalTokens: 260 },
           finishReason: 'stop',
           durationMs: 90,
@@ -436,7 +436,7 @@ async function main() {
               { subject: 'Before your Q1 hire starts', rationale: 'Timing' },
             ],
           }),
-          model: 'deepseek-chat',
+          model: 'auto/coding:free',
           usage: { promptTokens: 180, completionTokens: 50, totalTokens: 230 },
           finishReason: 'stop',
           durationMs: 85,
@@ -464,7 +464,7 @@ async function main() {
               { cta: 'If routing is already settled, just let me know.', rationale: 'Out' },
             ],
           }),
-          model: 'deepseek-chat',
+          model: 'auto/coding:free',
           usage: { promptTokens: 170, completionTokens: 55, totalTokens: 225 },
           finishReason: 'stop',
           durationMs: 80,
@@ -474,11 +474,11 @@ async function main() {
     assert.equal(ctaOut.suggestions.length, 3);
   });
 
-  // 5. DeepSeek blank-JSON retry + secret redaction
-  await runTest('7. DeepSeek client retries once on blank JSON and never leaks API key in errors', async () => {
+  // 5. AI blank-JSON retry + secret redaction
+  await runTest('7. AI client retries once on blank JSON and never leaks API key in errors', async () => {
     let calls = 0;
     const secret = 'sk-super-secret-test-key-999';
-    const res = await createDeepSeekChatCompletion({
+    const res = await createAiChatCompletion({
       apiKey: secret,
       responseFormat: 'json_object',
       messages: [{ role: 'user', content: 'hi' }],
@@ -486,7 +486,7 @@ async function main() {
         calls += 1;
         return new Response(
           JSON.stringify({
-            model: 'deepseek-chat',
+            model: 'auto/coding:free',
             choices: [{ message: { content: calls === 1 ? '   ' : '{"ok":true}' }, finish_reason: 'stop' }],
             usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
           }),
@@ -500,7 +500,7 @@ async function main() {
     // 401 error must never contain API key
     await assert.rejects(
       () =>
-        createDeepSeekChatCompletion({
+        createAiChatCompletion({
           apiKey: secret,
           messages: [{ role: 'user', content: 'hi' }],
           fetchFn: async () => new Response(JSON.stringify({ error: { message: `Bad ${secret}` } }), { status: 401 }),
@@ -534,13 +534,12 @@ async function main() {
     assert.ok(copiedOutput.triggeredChecks.includes('sample_verbatim_copy'));
   });
 
-  // 7. Live evaluation CLI guard when DEEPSEEK_API_KEY is missing
-  await runTest('9. Live evaluation command refuses --live without DEEPSEEK_API_KEY', () => {
+  // 7. Live evaluation CLI guard when FREEAI_API_KEY is missing
+  await runTest('9. Live evaluation command refuses --live without FREEAI_API_KEY', () => {
     const cleanEnv = { ...process.env };
-    delete cleanEnv.DEEPSEEK_API_KEY;
-    delete cleanEnv.DEEPSEEK_KEY;
-    delete cleanEnv.DEEPSEEK_API;
-    delete cleanEnv.VITE_DEEPSEEK_API_KEY;
+    delete cleanEnv.FREEAI_API_KEY;
+    delete cleanEnv.AI_API_KEY;
+    delete cleanEnv.GROQ_API_KEY;
 
     let failedAsExpected = false;
     let stderrOutput = '';
@@ -556,46 +555,61 @@ async function main() {
       stderrOutput = execErr.stderr || '';
     }
     assert.equal(failedAsExpected, true);
-    assert.ok(stderrOutput.includes('DEEPSEEK_API_KEY'));
+    assert.ok(stderrOutput.includes('FREEAI_API_KEY'));
   });
 
-  // Verify env config still defaults to deepseek-chat and supports FREEAI_API_KEY & GROQ_API_KEY
-  await runTest('10. Centralized model config defaults to deepseek-chat and supports FREEAI_API_KEY & GROQ_API_KEY', () => {
+  // Verify env config defaults to FreeAI (auto/coding:free) and supports GROQ_API_KEY fallback
+  await runTest('10. Centralized model config defaults to FreeAI (auto/coding:free) and supports GROQ_API_KEY', () => {
     const prevFreeAi = process.env.FREEAI_API_KEY;
+    const prevAiKey = process.env.AI_API_KEY;
     const prevGroq = process.env.GROQ_API_KEY;
-    const prevBase = process.env.DEEPSEEK_BASE_URL;
-    const prevModel = process.env.DEEPSEEK_MODEL;
+    const prevBase = process.env.AI_BASE_URL;
+    const prevFreeAiBase = process.env.FREEAI_BASE_URL;
+    const prevModel = process.env.AI_MODEL;
+    const prevFreeAiModel = process.env.FREEAI_MODEL;
     try {
       delete process.env.FREEAI_API_KEY;
+      delete process.env.AI_API_KEY;
       delete process.env.GROQ_API_KEY;
-      delete process.env.DEEPSEEK_BASE_URL;
-      delete process.env.DEEPSEEK_MODEL;
+      delete process.env.AI_BASE_URL;
+      delete process.env.FREEAI_BASE_URL;
+      delete process.env.AI_MODEL;
+      delete process.env.FREEAI_MODEL;
 
       const env = getEnvConfig();
-      assert.equal(env.deepseekModel, 'deepseek-chat');
-      assert.equal(env.deepseekBaseUrl, 'https://api.deepseek.com');
-      assert.ok(env.deepseekTimeoutMs >= 5000 && env.deepseekTimeoutMs <= 60000);
+      assert.equal(env.aiProvider, 'freeai');
+      assert.equal(env.aiModel, 'auto/coding:free');
+      assert.equal(env.aiBaseUrl, 'https://www.freeai.com/api/v1');
+      assert.ok(env.aiTimeoutMs >= 5000 && env.aiTimeoutMs <= 60000);
 
       process.env.GROQ_API_KEY = 'gsk_test_key';
       const groqEnv = getEnvConfig();
-      assert.equal(groqEnv.deepseekApiKey, 'gsk_test_key');
-      assert.equal(groqEnv.deepseekBaseUrl, 'https://api.groq.com/openai/v1');
-      assert.equal(groqEnv.deepseekModel, 'llama-3.3-70b-versatile');
+      assert.equal(groqEnv.aiProvider, 'groq');
+      assert.equal(groqEnv.aiApiKey, 'gsk_test_key');
+      assert.equal(groqEnv.aiBaseUrl, 'https://api.groq.com/openai/v1');
+      assert.equal(groqEnv.aiModel, 'llama-3.3-70b-versatile');
 
       process.env.FREEAI_API_KEY = 'fai_test_key';
       const freeAiEnv = getEnvConfig();
-      assert.equal(freeAiEnv.deepseekApiKey, 'fai_test_key');
-      assert.equal(freeAiEnv.deepseekBaseUrl, 'https://www.freeai.com/api/v1');
-      assert.equal(freeAiEnv.deepseekModel, 'auto/coding:free');
+      assert.equal(freeAiEnv.aiProvider, 'freeai');
+      assert.equal(freeAiEnv.aiApiKey, 'fai_test_key');
+      assert.equal(freeAiEnv.aiBaseUrl, 'https://www.freeai.com/api/v1');
+      assert.equal(freeAiEnv.aiModel, 'auto/coding:free');
     } finally {
       if (prevFreeAi === undefined) delete process.env.FREEAI_API_KEY;
       else process.env.FREEAI_API_KEY = prevFreeAi;
+      if (prevAiKey === undefined) delete process.env.AI_API_KEY;
+      else process.env.AI_API_KEY = prevAiKey;
       if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
       else process.env.GROQ_API_KEY = prevGroq;
-      if (prevBase === undefined) delete process.env.DEEPSEEK_BASE_URL;
-      else process.env.DEEPSEEK_BASE_URL = prevBase;
-      if (prevModel === undefined) delete process.env.DEEPSEEK_MODEL;
-      else process.env.DEEPSEEK_MODEL = prevModel;
+      if (prevBase === undefined) delete process.env.AI_BASE_URL;
+      else process.env.AI_BASE_URL = prevBase;
+      if (prevFreeAiBase === undefined) delete process.env.FREEAI_BASE_URL;
+      else process.env.FREEAI_BASE_URL = prevFreeAiBase;
+      if (prevModel === undefined) delete process.env.AI_MODEL;
+      else process.env.AI_MODEL = prevModel;
+      if (prevFreeAiModel === undefined) delete process.env.FREEAI_MODEL;
+      else process.env.FREEAI_MODEL = prevFreeAiModel;
     }
   });
 

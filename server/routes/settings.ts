@@ -25,10 +25,11 @@ settingsRouter.get('/overview', (_req, res) => {
       jwtSecretConfigured: env.hasPersistentJwtSecret,
     },
     tavilyConfigured: Boolean(env.tavilyApiKey),
-    deepseek: {
-      configured: Boolean(env.deepseekApiKey),
-      model: env.deepseekModel,
-      baseUrl: env.deepseekBaseUrl,
+    ai: {
+      provider: env.aiProvider,
+      configured: Boolean(env.aiApiKey),
+      model: env.aiModel,
+      baseUrl: env.aiBaseUrl,
     },
     mailboxEncryption: getMailboxEncryptionStatus(),
     productionReadiness: getProductionReadinessReport(),

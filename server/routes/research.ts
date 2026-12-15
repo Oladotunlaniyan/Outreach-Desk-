@@ -88,23 +88,69 @@ researchRouter.get('/jobs/:id', async (req, res) => {
       return;
     }
 
-    const isServerless = process.env.VERCEL === '1' || process.env.VERCEL === 'true';
-    const leaseExpired =
-      !job.workerLease?.expiresAt || job.workerLease.expiresAt <= new Date();
-    const activeJob =
-      isServerless &&
-      (job.status === 'Pending' || (job.status === 'Running' && leaseExpired))
-        ? (await runResearchJobUntilStop(id, { singleStep: true })) || job
-        : job;
-
     res.json({
-      job: serializeResearchJob(activeJob),
+      job: serializeResearchJob(job),
     });
   } catch (err) {
     console.error('[Outreach Desk] Failed to load research job:', err);
     res.status(500).json({
       error: 'Failed to load research job.',
       code: 'RESEARCH_FETCH_FAILED',
+    });
+  }
+});
+
+researchRouter.post('/jobs/:id/step', async (req, res) => {
+  const { id } = req.params;
+  if (!mongoose.isValidObjectId(id)) {
+    res.status(400).json({ error: 'Invalid research job ID.', code: 'INVALID_ID' });
+    return;
+  }
+
+  try {
+    const existing = await LeadResearchJob.findById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Research job not found.', code: 'NOT_FOUND' });
+      return;
+    }
+
+    if (
+      existing.status === 'Completed' ||
+      existing.status === 'Cancelled' ||
+      existing.status === 'Paused' ||
+      existing.status === 'Failed'
+    ) {
+      res.json({
+        job: serializeResearchJob(existing),
+        advanced: false,
+      });
+      return;
+    }
+
+    const leaseActive =
+      existing.status === 'Running' &&
+      Boolean(
+        existing.workerLease?.expiresAt && new Date(existing.workerLease.expiresAt) > new Date()
+      );
+    if (leaseActive) {
+      res.json({
+        job: serializeResearchJob(existing),
+        advanced: false,
+        busy: true,
+      });
+      return;
+    }
+
+    const updated = (await runResearchJobUntilStop(id, { singleStep: true })) || existing;
+    res.json({
+      job: serializeResearchJob(updated),
+      advanced: true,
+    });
+  } catch (err) {
+    console.error('[Outreach Desk] Failed to step research job:', err);
+    res.status(500).json({
+      error: 'Failed to process research step.',
+      code: 'RESEARCH_STEP_FAILED',
     });
   }
 });
@@ -259,9 +305,35 @@ researchRouter.patch('/jobs/:id/prospects/:prospectId', async (req, res) => {
       const parts = updates.fullName.trim().split(/\s+/).filter(Boolean);
       prospect.firstName = parts[0] || '';
       prospect.lastName = parts.slice(1).join(' ');
+      if (prospect.fieldEvidence) {
+        prospect.fieldEvidence.fullName = updates.fullName.trim()
+          ? {
+              status: 'ai_inferred',
+              sourceUrl: prospect.website || '',
+              note: 'Manually entered or edited by user.',
+            }
+          : {
+              status: 'not_found',
+              sourceUrl: '',
+              note: 'Contact name cleared by user.',
+            };
+      }
     }
     if (updates.role !== undefined) {
       prospect.role = updates.role;
+      if (prospect.fieldEvidence) {
+        prospect.fieldEvidence.role = updates.role.trim()
+          ? {
+              status: 'ai_inferred',
+              sourceUrl: prospect.website || '',
+              note: 'Manually entered or edited by user.',
+            }
+          : {
+              status: 'not_found',
+              sourceUrl: '',
+              note: 'Job title cleared by user.',
+            };
+      }
     }
     if (updates.email !== undefined && updates.email !== prospect.email) {
       prospect.email = updates.email;
@@ -272,6 +344,13 @@ researchRouter.patch('/jobs/:id/prospects/:prospectId', async (req, res) => {
           contactType: 'none',
           verificationNote: 'Email cleared by user.',
         };
+        if (prospect.fieldEvidence) {
+          prospect.fieldEvidence.email = {
+            status: 'not_found',
+            sourceUrl: '',
+            note: 'Email cleared by user.',
+          };
+        }
       } else {
         prospect.emailConfidence = 'inferred_unverified';
         prospect.emailEvidence = {
@@ -279,6 +358,13 @@ researchRouter.patch('/jobs/:id/prospects/:prospectId', async (req, res) => {
           contactType: 'snippet_only',
           verificationNote: 'Manually entered or edited by user (requires manual verification).',
         };
+        if (prospect.fieldEvidence) {
+          prospect.fieldEvidence.email = {
+            status: 'ai_inferred',
+            sourceUrl: prospect.website || '',
+            note: 'Manually entered or edited by user (requires manual verification).',
+          };
+        }
       }
       await annotateProspectDuplicates([prospect]);
     }

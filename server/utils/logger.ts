@@ -1,5 +1,5 @@
 const SENSITIVE_KEY_PATTERN =
-  /^(pass|password|smtpPassword|encryptedPassword|secret|bounceWebhookSecret|jwtSecret|accessCode|token|rawToken|tokenHash|encryptionKey|mailboxEncryptionKey|apiKey|deepseekApiKey|geminiApiKey|authorization|cookie|set-cookie|body|bodyHtml|bodyText|html|text|headers|auth|iv|tag|ciphertext)$/i;
+  /^(pass|password|smtpPassword|encryptedPassword|secret|bounceWebhookSecret|jwtSecret|accessCode|token|rawToken|tokenHash|encryptionKey|mailboxEncryptionKey|apiKey|aiApiKey|freeaiApiKey|groqApiKey|tavilyApiKey|authorization|cookie|set-cookie|body|bodyHtml|bodyText|html|text|headers|auth|iv|tag|ciphertext)$/i;
 
 function sanitizeString(value: string): string {
   return value

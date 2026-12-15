@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -22,6 +22,8 @@ import type {
   AiStatusResponse,
   AiWritingTone,
   EmailConfidenceLevel,
+  EvidenceConfidenceTier,
+  FieldEvidenceStatus,
   MailboxItem,
   MailboxesListResponse,
   ResearchGenerateEmailsResponse,
@@ -131,6 +133,53 @@ function duplicateBadgeLabel(p: ResearchProspectItem): string | null {
       return 'Company in Leads';
     default:
       return 'Duplicate';
+  }
+}
+
+function evidenceTierBadgeMeta(tier: EvidenceConfidenceTier): {
+  label: string;
+  classes: string;
+} {
+  switch (tier) {
+    case 'high':
+      return {
+        label: 'High evidence',
+        classes:
+          'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900',
+      };
+    case 'medium':
+      return {
+        label: 'Medium evidence',
+        classes:
+          'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-900',
+      };
+    case 'low':
+      return {
+        label: 'Low evidence',
+        classes:
+          'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900',
+      };
+    case 'none':
+    default:
+      return {
+        label: 'Unverified',
+        classes:
+          'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700',
+      };
+  }
+}
+
+function fieldEvidenceLabel(status: FieldEvidenceStatus): string {
+  switch (status) {
+    case 'published':
+      return 'Published';
+    case 'search_result':
+      return 'Search snippet';
+    case 'ai_inferred':
+      return 'AI inferred';
+    case 'not_found':
+    default:
+      return 'Not found';
   }
 }
 
@@ -245,22 +294,44 @@ export function ResearchPage({
     void loadEnvironmentStatus();
   }, [loadJobs, loadEnvironmentStatus, refreshSignal]);
 
-  // Poll active job while Pending/Running
+  const pollBusyRef = useRef(false);
+
+  // Poll or explicitly step active job while Pending/Running
   useEffect(() => {
     if (!activeJob) return;
     if (activeJob.status !== 'Running' && activeJob.status !== 'Pending') return;
 
-    const timer = window.setInterval(async () => {
+    const jobId = activeJob.id;
+    const needsExplicitStep =
+      activeJob.status === 'Pending' || activeJob.workerActive === false;
+
+    const tick = async () => {
+      if (pollBusyRef.current) return;
+      pollBusyRef.current = true;
       try {
-        const res = await apiFetch<ResearchJobResponse>(`/api/research/jobs/${activeJob.id}`);
+        const res = needsExplicitStep
+          ? await apiFetch<ResearchJobResponse>(`/api/research/jobs/${jobId}/step`, {
+              method: 'POST',
+            })
+          : await apiFetch<ResearchJobResponse>(`/api/research/jobs/${jobId}`);
         setJobs((prev) => prev.map((j) => (j.id === res.job.id ? res.job : j)));
       } catch {
         // Ignore transient polling hiccup
+      } finally {
+        pollBusyRef.current = false;
       }
-    }, 2500);
+    };
+
+    if (needsExplicitStep) {
+      void tick();
+    }
+
+    const timer = window.setInterval(() => {
+      void tick();
+    }, needsExplicitStep ? 1500 : 2500);
 
     return () => window.clearInterval(timer);
-  }, [activeJob]);
+  }, [activeJob?.id, activeJob?.status, activeJob?.workerActive]);
 
   // Clear selection when switching jobs
   useEffect(() => {
@@ -575,7 +646,7 @@ export function ResearchPage({
           <div className="flex items-start gap-2.5 text-sm text-amber-800 dark:text-amber-300">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
             <span>
-              DeepSeek API key is not configured. Add <code>DEEPSEEK_API_KEY</code> in Settings /
+              AI API key is not configured. Add <code>FREEAI_API_KEY</code> in Settings /
               environment before running AI Lead Research or drafting emails.
             </span>
           </div>
@@ -961,7 +1032,13 @@ export function ResearchPage({
                   {activeJob.progress.totalCandidatesQueued} candidates)
                 </span>
                 <span>
-                  Discovered: {activeJob.progress.discoveredCount}/{activeJob.progress.totalTarget}
+                  Companies: {activeJob.progress.companiesDiscoveredCount}
+                </span>
+                <span>
+                  Decision-makers: {activeJob.progress.decisionMakersFoundCount}
+                </span>
+                <span>
+                  Prospects: {activeJob.progress.discoveredCount}/{activeJob.progress.totalTarget}
                 </span>
                 <span>Verified emails: {activeJob.progress.verifiedEmailCount}</span>
                 <span>Imported: {activeJob.progress.importedCount}</span>
@@ -1196,6 +1273,26 @@ export function ResearchPage({
                               </span>
                             )}
 
+                            <span
+                              title={`Industry: ${prospect.relevanceBreakdown?.industry ?? 0}/30 · Geo: ${prospect.relevanceBreakdown?.geography ?? 0}/20 · Fit: ${prospect.relevanceBreakdown?.partnership ?? 0}/20 · Role: ${prospect.relevanceBreakdown?.decisionMaker ?? 0}/15 · Evidence: ${prospect.relevanceBreakdown?.evidence ?? 0}/15`}
+                              className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-2 py-0.5 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-300"
+                            >
+                              Relevance {prospect.relevanceScore ?? 0}/100
+                            </span>
+
+                            {(() => {
+                              const evMeta = evidenceTierBadgeMeta(
+                                prospect.evidenceConfidence || 'none'
+                              );
+                              return (
+                                <span
+                                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${evMeta.classes}`}
+                                >
+                                  {evMeta.label}
+                                </span>
+                              );
+                            })()}
+
                             {dupLabel && (
                               <span className="inline-flex items-center rounded-md border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
                                 {dupLabel}
@@ -1306,6 +1403,25 @@ export function ResearchPage({
                                 </>
                               )}
                             </div>
+
+                            {prospect.fieldEvidence && (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+                                <span>
+                                  Name: {fieldEvidenceLabel(prospect.fieldEvidence.fullName.status)}
+                                </span>
+                                <span>
+                                  Title: {fieldEvidenceLabel(prospect.fieldEvidence.role.status)}
+                                </span>
+                                <span>
+                                  Location:{' '}
+                                  {fieldEvidenceLabel(prospect.fieldEvidence.location.status)}
+                                </span>
+                                <span>
+                                  Summary:{' '}
+                                  {fieldEvidenceLabel(prospect.fieldEvidence.businessSummary.status)}
+                                </span>
+                              </div>
+                            )}
 
                             {prospect.sourceUrls.length > 0 && (
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

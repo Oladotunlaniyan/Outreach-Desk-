@@ -4,7 +4,7 @@
  * Covers:
  * 1. Public web fetch SSRF & URL validation guards
  * 2. Real web search + crawl + zero email fabrication guard
- * 3. DeepSeek free-tier rate-limit (429) pause + checkpointed resume without re-searching
+ * 3. AI free-tier rate-limit (429) pause + checkpointed resume without re-searching
  * 4. ResearchCache hit skips redundant website crawls / search calls
  * 5. Duplicate detection (email, website domain, company, and Suppression list)
  * 6. First-touch draft generation reusing Sender Intelligence, partial 429 survival, editable & never auto-sent
@@ -30,7 +30,7 @@ import {
 import { researchRouter } from '../routes/research.ts';
 import { resetAiRateLimitForTests } from '../utils/aiUsageTracker.ts';
 import { TavilyKeylessLimitError } from '@tavily/core';
-import { DeepSeekClientError } from '../utils/deepseekClient.ts';
+import { AiClientError } from '../utils/aiClient.ts';
 import {
   ResearchBatchPauseError,
   annotateProspectDuplicates,
@@ -148,6 +148,17 @@ function createInMemoryResearchJobHarness() {
       if (allowedStatuses.length > 0 && !allowedStatuses.includes(found.status)) {
         return null;
       }
+      if (Array.isArray(filter.$or)) {
+        const nowCheck = new Date();
+        const lease = found.workerLease as { expiresAt?: Date | string } | undefined;
+        const leaseExpired =
+          !lease ||
+          !lease.expiresAt ||
+          new Date(lease.expiresAt).getTime() <= nowCheck.getTime();
+        if (!leaseExpired) {
+          return null;
+        }
+      }
       if (update.$set) {
         Object.assign(found, update.$set);
       }
@@ -248,8 +259,11 @@ async function main() {
   process.env.ACCESS_CODE = process.env.ACCESS_CODE || 'test-access-code';
 
   // 1. SSRF & Public URL Validation
-  await runTest('1. Public web fetch blocks loopback, private, metadata, and unsafe redirects', async () => {
+  await runTest('1. Public web fetch blocks loopback, private, metadata, non-standard ports, trailing dots, and unsafe/loop redirects', async () => {
     assert.equal(validatePublicHttpUrl('http://127.0.0.1:8080').ok, false);
+    assert.equal(validatePublicHttpUrl('http://localhost./admin').ok, false);
+    assert.equal(validatePublicHttpUrl('http://metadata.google.internal./').ok, false);
+    assert.equal(validatePublicHttpUrl('https://public-site.example:6379/').ok, false);
     assert.equal(validatePublicHttpUrl('http://169.254.169.254/latest/meta-data').ok, false);
     assert.equal(validatePublicHttpUrl('http://10.0.0.5/admin').ok, false);
     assert.equal(validatePublicHttpUrl('http://intranet.local/team').ok, false);
@@ -274,6 +288,22 @@ async function main() {
             }),
         }),
       /Private or loopback IP|restricted network/i
+    );
+
+    // Redirect loop must fail fast
+    await assert.rejects(
+      () =>
+        fetchSafePublicUrl('https://loop-site.example/a', {
+          lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+          fetchFn: async (url) =>
+            new Response('', {
+              status: 302,
+              headers: {
+                location: String(url).endsWith('/a') ? '/b' : '/a',
+              },
+            }),
+        }),
+      /Redirect loop/i
     );
   });
 
@@ -389,7 +419,7 @@ async function main() {
               },
             ],
           }),
-          model: 'deepseek-chat',
+          model: 'auto/coding:free',
           usage: { promptTokens: 100, completionTokens: 120, totalTokens: 220 },
           finishReason: 'stop',
           durationMs: 250,
@@ -421,7 +451,7 @@ async function main() {
   });
 
   // 3. Free-tier 429 pause & checkpointed resume
-  await runTest('3. DeepSeek 429 pauses cleanly after Batch 1 and resumes Batch 2 without re-searching', async () => {
+  await runTest('3. AI client 429 pauses cleanly after Batch 1 and resumes Batch 2 without re-searching', async () => {
     const origReadyState = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
     Object.defineProperty(mongoose.connection, 'readyState', { configurable: true, value: 0 });
     const jobHarness = createInMemoryResearchJobHarness();
@@ -477,13 +507,13 @@ async function main() {
                   { candidateIndex: 2, isRelevantBusiness: true, company: 'Clinic Three', email: 'c3@clinic3.test' },
                 ],
               }),
-              model: 'deepseek-chat',
+              model: 'auto/coding:free',
               usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
               finishReason: 'stop',
               durationMs: 100,
             };
           }
-          throw new DeepSeekClientError('Rate limit reached', 'AI_RATE_LIMITED', 429, 'rate_limit', 30);
+          throw new AiClientError('Rate limit reached', 'AI_RATE_LIMITED', 429, 'rate_limit', 30);
         },
       });
 
@@ -507,7 +537,7 @@ async function main() {
               { candidateIndex: 3, isRelevantBusiness: true, company: 'Clinic Four', email: 'c4@clinic4.test' },
             ],
           }),
-          model: 'deepseek-chat',
+          model: 'auto/coding:free',
           usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 },
           finishReason: 'stop',
           durationMs: 100,
@@ -831,13 +861,13 @@ async function main() {
                   personalizationNotes: ['Referenced South Austin clinic'],
                   missingInformation: [],
                 }),
-                model: 'deepseek-chat',
+                model: 'auto/coding:free',
                 usage: { promptTokens: 80, completionTokens: 60, totalTokens: 140 },
                 finishReason: 'stop',
                 durationMs: 120,
               };
             }
-            throw new DeepSeekClientError('429 rate limited', 'AI_RATE_LIMITED', 429, 'rate_limit', 25);
+            throw new AiClientError('429 rate limited', 'AI_RATE_LIMITED', 429, 'rate_limit', 25);
           },
         }
       );
@@ -1208,6 +1238,424 @@ async function main() {
     } finally {
       if (prevTavily === undefined) delete process.env.TAVILY_API_KEY;
       else process.env.TAVILY_API_KEY = prevTavily;
+    }
+  });
+
+  // 10. GET is strictly read-only; POST /step advances step-by-step; lease lock & stale recovery work
+  await runTest('10. GET /jobs/:id has zero side effects while POST /step & lease lock handle resumption safely', async () => {
+    const origReadyState = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+    Object.defineProperty(mongoose.connection, 'readyState', { configurable: true, value: 1 });
+    const prevVercel = process.env.VERCEL;
+    process.env.VERCEL = '1';
+
+    const jobHarness = createInMemoryResearchJobHarness();
+    const leadMocks = mockEmptyLeadsAndSuppressions();
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/research', researchRouter);
+    const server = app.listen(0);
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}/api/research`;
+    const { token } = signAuthToken();
+
+    try {
+      const pendingJob = await LeadResearchJob.create({
+        query: {
+          industry: 'SaaS',
+          location: 'Austin, TX',
+          targetRoles: ['CTO'],
+          desiredCount: 2,
+          notes: '',
+        },
+        status: 'Pending',
+        progress: { totalTarget: 2, discoveredCount: 0, lastStepMessage: 'Queued' },
+      });
+
+      // GET must NOT execute research even when VERCEL=1
+      const getRes = await fetch(`${baseUrl}/jobs/${pendingJob._id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(getRes.status, 200);
+      const getJson = (await getRes.json()) as { job: { status: string; progress: { searchedQueriesCount: number } } };
+      assert.equal(getJson.job.status, 'Pending');
+      assert.equal(getJson.job.progress.searchedQueriesCount, 0);
+
+      // Active worker lease blocks simultaneous step execution
+      pendingJob.status = 'Running';
+      pendingJob.workerLease = {
+        owner: 'other-worker',
+        expiresAt: new Date(Date.now() + 60_000),
+      };
+      await pendingJob.save();
+
+      const busyStepRes = await fetch(`${baseUrl}/jobs/${pendingJob._id}/step`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(busyStepRes.status, 200);
+      const busyJson = (await busyStepRes.json()) as { advanced: boolean; busy?: boolean };
+      assert.equal(busyJson.advanced, false);
+      assert.equal(busyJson.busy, true);
+
+      // Concurrent direct worker call also cannot steal active lease
+      const blockedWorker = await runResearchJobUntilStop(String(pendingJob._id), {
+        skipCache: true,
+        skipUsageLogging: true,
+        searchWebFn: async () => {
+          throw new Error('Should not execute while lease is active');
+        },
+      });
+      assert.equal(blockedWorker?.status, 'Running');
+      assert.equal(blockedWorker?.workerLease?.owner, 'other-worker');
+
+      // Stale expired Running lease CAN be reclaimed and completed cleanly
+      pendingJob.workerLease = {
+        owner: 'crashed-worker',
+        expiresAt: new Date(Date.now() - 5_000),
+      };
+      await pendingJob.save();
+
+      const recovered = await runResearchJobUntilStop(String(pendingJob._id), {
+        skipCache: true,
+        skipUsageLogging: true,
+        singleStep: true,
+        searchWebFn: async () => [
+          {
+            title: 'Recovered Co',
+            url: 'https://recovered-co.test/',
+            snippet: 'Austin SaaS team.',
+            query: 'q',
+          },
+        ],
+      });
+      assert.ok(recovered);
+      assert.equal(recovered.status, 'Pending');
+      assert.equal(recovered.rawCandidates.length, 1);
+
+      // Pause / Resume / Cancel routes work cleanly
+      const pauseRes = await fetch(`${baseUrl}/jobs/${pendingJob._id}/pause`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(pauseRes.status, 200);
+      assert.equal(((await pauseRes.json()) as { job: { status: string } }).job.status, 'Paused');
+
+      const resumeRes = await fetch(`${baseUrl}/jobs/${pendingJob._id}/resume`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(resumeRes.status, 200);
+      assert.equal(((await resumeRes.json()) as { job: { status: string } }).job.status, 'Pending');
+
+      const cancelRes = await fetch(`${baseUrl}/jobs/${pendingJob._id}/cancel`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(cancelRes.status, 200);
+      assert.equal(((await cancelRes.json()) as { job: { status: string } }).job.status, 'Cancelled');
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+      server.close();
+      jobHarness.restore();
+      leadMocks.restore();
+      if (origReadyState) Object.defineProperty(mongoose.connection, 'readyState', origReadyState);
+    }
+  });
+
+  // 11. Multi-page crawling (5-8 pages, /contact-us, /about-us, /leadership, /our-team, boilerplate strip, fault tolerance)
+  await runTest('11. Multi-page crawler strips nav/footer boilerplate, checks common paths, extracts LinkedIn, and survives failed pages', async () => {
+    const crawledUrlsHit: string[] = [];
+    const uniqueUrl = `https://multipage-${Date.now()}.test/`;
+
+    const summary = await crawlCandidateWebsite(uniqueUrl, {
+      skipCache: true,
+      fetchPageFn: async (url) => {
+        crawledUrlsHit.push(url);
+        if (url === uniqueUrl) {
+          return {
+            ok: true,
+            status: 200,
+            finalUrl: uniqueUrl,
+            contentType: 'text/html',
+            body: `
+              <title>Summit Engineering</title>
+              <nav>Home | Services | Careers | Privacy Policy | Cookie Settings</nav>
+              <main>
+                <p>Summit Engineering builds structural bridges across Denver.</p>
+                <a href="/contact-us">Contact Us</a>
+                <a href="/leadership">Leadership</a>
+              </main>
+              <footer>Copyright 2026 Summit Engineering</footer>
+            `,
+          };
+        }
+        if (url.endsWith('/contact-us')) {
+          return {
+            ok: true,
+            status: 200,
+            finalUrl: `${uniqueUrl}contact-us`,
+            contentType: 'text/html',
+            body: '<nav>Home | Services | Careers | Privacy Policy | Cookie Settings</nav><p>Email <a href="mailto:hello@summit-eng.test">hello@summit-eng.test</a></p>',
+          };
+        }
+        if (url.endsWith('/leadership')) {
+          throw new Error('Simulated timeout on /leadership');
+        }
+        if (url.endsWith('/our-team')) {
+          return {
+            ok: true,
+            status: 200,
+            finalUrl: `${uniqueUrl}our-team`,
+            contentType: 'text/html',
+            body: '<p>Managing Principal: Marcus Reid — <a href="https://www.linkedin.com/in/marcus-reid-eng">LinkedIn</a> — marcus@summit-eng.test</p>',
+          };
+        }
+        if (url.endsWith('/about-us') || url.endsWith('/about') || url.endsWith('/team') || url.endsWith('/contact')) {
+          return {
+            ok: true,
+            status: 200,
+            finalUrl: url,
+            contentType: 'text/html',
+            body: '<p>Founded in 2015 in Denver, CO serving commercial clients.</p>',
+          };
+        }
+        return {
+          ok: false,
+          status: 404,
+          finalUrl: url,
+          contentType: 'text/html',
+          body: '',
+        };
+      },
+    });
+
+    assert.ok(summary);
+    assert.ok(summary.crawledUrls.length >= 5 && summary.crawledUrls.length <= 8);
+    assert.ok(summary.crawledUrls.some((u) => u.endsWith('/contact-us')));
+    assert.ok(summary.crawledUrls.some((u) => u.endsWith('/our-team')));
+    assert.ok(!summary.extractedText.includes('Cookie Settings'));
+    assert.ok(summary.verbatimEmails.some((e) => e.email === 'marcus@summit-eng.test'));
+    assert.ok(summary.linkedinUrls.includes('https://www.linkedin.com/in/marcus-reid-eng'));
+  });
+
+  // 12. Anti-hallucination field evidence & separate relevanceScore vs evidenceConfidence
+  await runTest('12. Field-level evidence discards ungrounded AI fields and separates relevanceScore from evidenceConfidence', async () => {
+    const origReadyState = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+    Object.defineProperty(mongoose.connection, 'readyState', { configurable: true, value: 0 });
+    const jobHarness = createInMemoryResearchJobHarness();
+    const leadMocks = mockEmptyLeadsAndSuppressions();
+
+    try {
+      const job = await createLeadResearchJob({
+        industry: 'Commercial Solar',
+        location: 'Phoenix, AZ',
+        targetRoles: ['CEO', 'Founder'],
+        desiredCount: 2,
+        runImmediately: false,
+      });
+
+      const hits: WebSearchHit[] = [
+        {
+          title: 'Sunridge Solar Partners',
+          url: 'https://sunridge-solar.test/',
+          snippet: 'Commercial solar installer in Phoenix, AZ.',
+          query: 'q1',
+        },
+        {
+          title: 'Desert Sunworks',
+          url: 'https://desert-sunworks.test/',
+          snippet: 'Commercial solar engineering in Phoenix.',
+          query: 'q1',
+        },
+      ];
+
+      const completed = await runResearchJobUntilStop(String(job._id), {
+        skipCache: true,
+        skipUsageLogging: true,
+        searchWebFn: async () => hits,
+        fetchPageFn: async (url) => {
+          if (url === 'https://sunridge-solar.test/') {
+            return {
+              ok: true,
+              status: 200,
+              finalUrl: url,
+              contentType: 'text/html',
+              body: '<p>Sunridge Solar Partners provides commercial solar installations across Phoenix, AZ. CEO Priya Nair can be reached at priya@sunridge-solar.test.</p><a href="https://linkedin.com/in/priya-nair-solar">LI</a>',
+            };
+          }
+          if (url === 'https://desert-sunworks.test/') {
+            return {
+              ok: true,
+              status: 200,
+              finalUrl: url,
+              contentType: 'text/html',
+              body: '<p>Commercial solar engineering firm serving regional warehouses.</p>',
+            };
+          }
+          return { ok: false, status: 404, finalUrl: url, contentType: 'text/html', body: '' };
+        },
+        completionFn: async () => ({
+          content: JSON.stringify({
+            prospects: [
+              {
+                candidateIndex: 0,
+                isRelevantBusiness: true,
+                company: 'Sunridge Solar Partners',
+                businessSummary: 'Commercial solar installer serving Phoenix businesses.',
+                location: 'Phoenix, AZ',
+                fullName: 'Priya Nair',
+                role: 'CEO',
+                email: 'priya@sunridge-solar.test',
+                linkedinUrl: 'https://linkedin.com/in/priya-nair-solar',
+              },
+              {
+                candidateIndex: 1,
+                isRelevantBusiness: true,
+                company: 'Desert Sunworks',
+                businessSummary: 'Commercial solar engineering firm.',
+                // AI tries to hallucinate person name, title, email, linkedin, and location not on crawled page!
+                location: 'Tucson, AZ',
+                fullName: 'Fake Person',
+                role: 'Founder',
+                email: 'fake@desert-sunworks.test',
+                linkedinUrl: 'https://linkedin.com/in/fake-person',
+              },
+            ],
+          }),
+          model: 'auto/coding:free',
+          usage: { promptTokens: 100, completionTokens: 120, totalTokens: 220 },
+          finishReason: 'stop',
+          durationMs: 200,
+        }),
+      });
+
+      assert.ok(completed);
+      assert.equal(completed.prospects.length, 2);
+
+      const verified = completed.prospects[0];
+      assert.equal(verified.evidenceConfidence, 'high');
+      assert.ok((verified.relevanceScore ?? 0) >= 80);
+      assert.equal(verified.fieldEvidence?.fullName.status, 'published');
+      assert.equal(verified.fieldEvidence?.role.status, 'published');
+      assert.equal(verified.fieldEvidence?.email.status, 'published');
+      assert.equal(verified.fieldEvidence?.linkedinUrl.status, 'published');
+      assert.equal(verified.fieldEvidence?.location.status, 'published');
+      assert.equal(verified.fieldEvidence?.businessSummary.status, 'published');
+
+      const unverified = completed.prospects[1];
+      // Ungrounded hallucinated fields MUST be discarded
+      assert.equal(unverified.fullName, '');
+      assert.equal(unverified.role, '');
+      assert.equal(unverified.email, '');
+      assert.equal(unverified.linkedinUrl, '');
+      assert.equal(unverified.location, '');
+      assert.equal(unverified.fieldEvidence?.fullName.status, 'not_found');
+      assert.equal(unverified.fieldEvidence?.location.status, 'not_found');
+      // Still relevant industry/geo company, but low evidenceConfidence (separated!)
+      assert.ok((unverified.relevanceScore ?? 0) >= 40);
+      assert.equal(unverified.evidenceConfidence, 'low');
+    } finally {
+      jobHarness.restore();
+      leadMocks.restore();
+      if (origReadyState) Object.defineProperty(mongoose.connection, 'readyState', origReadyState);
+    }
+  });
+
+  // 13. Controlled discovery top-up + zero duplicate prospects across top-up & retries
+  await runTest('13. Controlled discovery top-up discovers additional companies when initial batch falls short and prevents duplicates', async () => {
+    const origReadyState = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+    Object.defineProperty(mongoose.connection, 'readyState', { configurable: true, value: 0 });
+    const jobHarness = createInMemoryResearchJobHarness();
+    const leadMocks = mockEmptyLeadsAndSuppressions();
+
+    try {
+      const job = await createLeadResearchJob({
+        industry: 'Robotics Integrators',
+        location: 'Detroit, MI',
+        targetRoles: ['VP Engineering'],
+        desiredCount: 3,
+        runImmediately: false,
+      });
+
+      let searchRound = 0;
+      const executedQueries: string[] = [];
+
+      const completed = await runResearchJobUntilStop(String(job._id), {
+        skipCache: true,
+        skipUsageLogging: true,
+        searchWebFn: async (q) => {
+          executedQueries.push(q);
+          searchRound += 1;
+          if (searchRound <= 3) {
+            // Initial discovery only finds 1 valid site (and 1 irrelevant blog rejected by AI)
+            return [
+              { title: 'MotorCity Robotics', url: 'https://motorcity-robotics.test/', snippet: 'Detroit robotics integrator.', query: q },
+              { title: 'Robotics News Blog', url: 'https://robotics-blog.test/', snippet: 'Industry news blog.', query: q },
+            ];
+          }
+          // Top-up queries discover 2 more net-new valid companies (plus duplicate MotorCity)
+          return [
+            { title: 'MotorCity Robotics', url: 'https://motorcity-robotics.test/', snippet: 'Duplicate hit.', query: q },
+            { title: 'Great Lakes Automation', url: 'https://greatlakes-auto.test/', snippet: 'Detroit automation firm.', query: q },
+            { title: 'Huron Industrial Systems', url: 'https://huron-systems.test/', snippet: 'Michigan robotics integrators.', query: q },
+          ];
+        },
+        fetchPageFn: async (url) => {
+          if (url === 'https://motorcity-robotics.test/') {
+            return { ok: true, status: 200, finalUrl: url, contentType: 'text/html', body: '<p>Detroit robotics integrator info@motorcity-robotics.test</p>' };
+          }
+          if (url === 'https://greatlakes-auto.test/') {
+            return { ok: true, status: 200, finalUrl: url, contentType: 'text/html', body: '<p>VP Engineering Alex Wong alex@greatlakes-auto.test</p>' };
+          }
+          if (url === 'https://huron-systems.test/') {
+            return { ok: true, status: 200, finalUrl: url, contentType: 'text/html', body: '<p>Huron Industrial Systems contact@huron-systems.test</p>' };
+          }
+          if (url === 'https://robotics-blog.test/') {
+            return { ok: true, status: 200, finalUrl: url, contentType: 'text/html', body: '<p>News blog</p>' };
+          }
+          return { ok: false, status: 404, finalUrl: url, contentType: 'text/html', body: '' };
+        },
+        completionFn: async (opts) => {
+          const userMsg = opts.messages.find((m) => m.role === 'user')?.content || '';
+          const jsonPart = userMsg.replace(/<<<UNTRUSTED_WEB_DATA>>>|<<<END_UNTRUSTED_WEB_DATA>>>/g, '').trim();
+          const parsed = JSON.parse(jsonPart) as {
+            candidates: Array<{ candidateIndex: number; domain: string }>;
+          };
+          return {
+            content: JSON.stringify({
+              prospects: parsed.candidates.map((c) => ({
+                candidateIndex: c.candidateIndex,
+                isRelevantBusiness: c.domain !== 'robotics-blog.test',
+                company: c.domain,
+                businessSummary: `${c.domain} robotics integration`,
+                location: 'Detroit, MI',
+                fullName: c.domain === 'greatlakes-auto.test' ? 'Alex Wong' : null,
+                role: c.domain === 'greatlakes-auto.test' ? 'VP Engineering' : null,
+                email: null,
+              })),
+            }),
+            model: 'auto/coding:free',
+            usage: { promptTokens: 50, completionTokens: 60, totalTokens: 110 },
+            finishReason: 'stop',
+            durationMs: 80,
+          };
+        },
+      });
+
+      assert.ok(completed);
+      assert.equal(completed.status, 'Completed');
+      assert.equal(completed.prospects.length, 3);
+      assert.ok(completed.progress.topUpRounds >= 1);
+      assert.equal(completed.progress.companiesDiscoveredCount, 4);
+      assert.equal(completed.progress.decisionMakersFoundCount, 1);
+      assert.equal(new Set(executedQueries).size, executedQueries.length, 'Top-up must never repeat identical queries');
+      assert.equal(new Set(completed.prospects.map((p) => p.domain)).size, 3, 'No duplicate domain prospects');
+    } finally {
+      jobHarness.restore();
+      leadMocks.restore();
+      if (origReadyState) Object.defineProperty(mongoose.connection, 'readyState', origReadyState);
     }
   });
 

@@ -6,9 +6,9 @@ import {
   recordAiRateLimitHit,
 } from '../utils/aiUsageTracker.ts';
 import {
-  DeepSeekClientError,
-  getDeepSeekStatus,
-} from '../utils/deepseekClient.ts';
+  AiClientError,
+  getAiStatus,
+} from '../utils/aiClient.ts';
 import {
   EmailGeneratorValidationError,
   generateCtaSuggestions,
@@ -45,7 +45,7 @@ function handleAiError(res: Response, err: unknown): void {
     return;
   }
 
-  if (err instanceof DeepSeekClientError) {
+  if (err instanceof AiClientError) {
     if (err.retryAfterSeconds) {
       res.setHeader('Retry-After', String(err.retryAfterSeconds));
     }
@@ -68,7 +68,7 @@ aiRouter.get('/status', async (req, res) => {
   const probe = req.query.probe === 'true';
   try {
     const [status, usageToday] = await Promise.all([
-      getDeepSeekStatus({ probe }),
+      getAiStatus({ probe }),
       getAiUsageSummary().catch(() => null),
     ]);
     res.json({
