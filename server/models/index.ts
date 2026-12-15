@@ -81,6 +81,7 @@ export {
   EVIDENCE_CONFIDENCE_TIERS,
   FIELD_EVIDENCE_STATUSES,
   PROSPECT_REVIEW_STATUSES,
+  QUALIFICATION_STATUSES,
   REGISTRY_FIELD_STATUSES,
   RESEARCH_ENRICHMENT_MODES,
   RESEARCH_JOB_STATUSES,
@@ -90,10 +91,14 @@ export {
   type FieldEvidenceEntry,
   type FieldEvidenceStatus,
   type LeadResearchJobDocument,
+  type ProspectDecisionMaker,
   type ProspectEmailVerification,
   type ProspectFieldEvidence,
+  type ProspectOpportunitySignal,
   type ProspectReviewStatus,
+  type ProspectServiceOpportunity,
   type ProspectSocialLinks,
+  type QualificationStatus,
   type RegistryFieldStatus,
   type RelevanceBreakdown,
   type ResearchCandidateChannelMeta,
@@ -107,3 +112,8 @@ export {
   type ResearchCacheDocument,
   type ResearchCacheKind,
 } from './ResearchCache.ts';
+export {
+  CustomResearchService,
+  type CustomResearchServiceDocument,
+} from './CustomResearchService.ts';
+

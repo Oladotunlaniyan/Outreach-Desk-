@@ -16,7 +16,8 @@
     "test:phase4": "tsx server/evals/phase4Tests.ts",
     "test:phase5": "tsx server/evals/phase5Tests.ts",
     "test:research": "tsx server/evals/aiResearchTests.ts",
-    "test:deterministic": "tsx server/evals/deterministicResearchTests.ts"
+    "test:deterministic": "tsx server/evals/deterministicResearchTests.ts",
+    "test:multiservice": "tsx server/evals/multiServiceResearchTests.ts"
   },
   "dependencies": {
     "@dnd-kit/react": "^0.5.3",

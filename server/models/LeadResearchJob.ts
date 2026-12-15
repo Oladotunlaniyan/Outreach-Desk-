@@ -142,6 +142,48 @@ export interface ProspectEmailVerification {
   note: string;
 }
 
+export const QUALIFICATION_STATUSES = ['qualified', 'needs_review', 'rejected'] as const;
+export type QualificationStatus = (typeof QUALIFICATION_STATUSES)[number];
+
+export interface ProspectOpportunitySignal {
+  signalId: string;
+  label: string;
+  evidenceSnippet: string;
+  sourceUrl: string;
+  matchedTerms: string[];
+}
+
+export interface ProspectServiceOpportunity {
+  serviceId: string;
+  serviceName: string;
+  categoryId: string;
+  categoryName: string;
+  qualificationStatus: QualificationStatus;
+  fitScore: number;
+  commercialScore: number;
+  evidenceConfidenceScore: number;
+  fitReason: string;
+  explanation: string;
+  opportunitySignals: ProspectOpportunitySignal[];
+  matchedRoles: string[];
+  priority: 'high' | 'medium' | 'low';
+}
+
+export interface ProspectDecisionMaker {
+  fullName: string;
+  firstName: string;
+  lastName: string;
+  role: string;
+  email: string;
+  emailConfidence: EmailConfidenceLevel;
+  emailVerification?: ProspectEmailVerification;
+  phone?: string;
+  linkedinUrl: string;
+  sourceUrl: string;
+  extractionMethod: string;
+  matchedServiceIds?: string[];
+}
+
 export interface ResearchProspectSubdoc {
   _id?: mongoose.Types.ObjectId;
   company: string;
@@ -150,6 +192,11 @@ export interface ResearchProspectSubdoc {
   location: string;
   website: string;
   businessSummary: string;
+  organizationTypes?: string[];
+  qualificationStatus?: QualificationStatus;
+  rejectionReason?: string;
+  serviceOpportunities?: ProspectServiceOpportunity[];
+  decisionMakers?: ProspectDecisionMaker[];
   fullName: string;
   firstName: string;
   lastName: string;
@@ -191,6 +238,12 @@ export interface LeadResearchJobDocument extends Document {
   query: {
     industry: string;
     location: string;
+    locations?: string[];
+    isGlobal?: boolean;
+    selectedServiceIds?: string[];
+    targetOrgTypes?: string[];
+    opportunitySignals?: string[];
+    customServices?: Array<Record<string, unknown>>;
     targetRoles: string[];
     desiredCount: number;
     notes: string;
@@ -202,6 +255,12 @@ export interface LeadResearchJobDocument extends Document {
     totalTarget: number;
     discoveredCount: number;
     companiesDiscoveredCount: number;
+    organizationsIdentified?: number;
+    organizationsRejected?: number;
+    organizationsNeedsReview?: number;
+    qualifiedOrganizationsCount?: number;
+    serviceOpportunitiesCount?: number;
+    publicContactsCount?: number;
     decisionMakersFoundCount: number;
     verifiedEmailCount: number;
     importedCount: number;
@@ -287,6 +346,53 @@ const FieldEvidenceEntrySchema = new Schema<FieldEvidenceEntry>(
   { _id: false }
 );
 
+const ProspectOpportunitySignalSchema = new Schema<ProspectOpportunitySignal>(
+  {
+    signalId: { type: String, default: '' },
+    label: { type: String, default: '' },
+    evidenceSnippet: { type: String, default: '' },
+    sourceUrl: { type: String, default: '' },
+    matchedTerms: { type: [String], default: [] },
+  },
+  { _id: false }
+);
+
+const ProspectServiceOpportunitySchema = new Schema<ProspectServiceOpportunity>(
+  {
+    serviceId: { type: String, default: '' },
+    serviceName: { type: String, default: '' },
+    categoryId: { type: String, default: '' },
+    categoryName: { type: String, default: '' },
+    qualificationStatus: { type: String, enum: QUALIFICATION_STATUSES, default: 'needs_review' },
+    fitScore: { type: Number, default: 0 },
+    commercialScore: { type: Number, default: 0 },
+    evidenceConfidenceScore: { type: Number, default: 0 },
+    fitReason: { type: String, default: '' },
+    explanation: { type: String, default: '' },
+    opportunitySignals: { type: [ProspectOpportunitySignalSchema], default: [] },
+    matchedRoles: { type: [String], default: [] },
+    priority: { type: String, enum: ['high', 'medium', 'low'], default: 'medium' },
+  },
+  { _id: false }
+);
+
+const ProspectDecisionMakerSchema = new Schema<ProspectDecisionMaker>(
+  {
+    fullName: { type: String, default: '' },
+    firstName: { type: String, default: '' },
+    lastName: { type: String, default: '' },
+    role: { type: String, default: '' },
+    email: { type: String, default: '' },
+    emailConfidence: { type: String, enum: EMAIL_CONFIDENCE_LEVELS, default: 'not_found' },
+    phone: { type: String, default: '' },
+    linkedinUrl: { type: String, default: '' },
+    sourceUrl: { type: String, default: '' },
+    extractionMethod: { type: String, default: '' },
+    matchedServiceIds: { type: [String], default: [] },
+  },
+  { _id: false }
+);
+
 const ResearchProspectSchema = new Schema<ResearchProspectSubdoc>(
   {
     company: { type: String, required: true, trim: true, maxlength: 160 },
@@ -295,6 +401,11 @@ const ResearchProspectSchema = new Schema<ResearchProspectSubdoc>(
     location: { type: String, default: '', trim: true, maxlength: 160 },
     website: { type: String, default: '', trim: true, maxlength: 500 },
     businessSummary: { type: String, default: '', trim: true, maxlength: 1000 },
+    organizationTypes: { type: [String], default: [] },
+    qualificationStatus: { type: String, enum: QUALIFICATION_STATUSES, default: 'qualified' },
+    rejectionReason: { type: String, default: '', trim: true, maxlength: 400 },
+    serviceOpportunities: { type: [ProspectServiceOpportunitySchema], default: [] },
+    decisionMakers: { type: [ProspectDecisionMakerSchema], default: [] },
     fullName: { type: String, default: '', trim: true, maxlength: 160 },
     firstName: { type: String, default: '', trim: true, maxlength: 80 },
     lastName: { type: String, default: '', trim: true, maxlength: 80 },
@@ -409,6 +520,12 @@ const LeadResearchJobSchema = new Schema<LeadResearchJobDocument>(
     query: {
       industry: { type: String, required: true, trim: true, maxlength: 120 },
       location: { type: String, required: true, trim: true, maxlength: 120 },
+      locations: { type: [String], default: [] },
+      isGlobal: { type: Boolean, default: false },
+      selectedServiceIds: { type: [String], default: [] },
+      targetOrgTypes: { type: [String], default: [] },
+      opportunitySignals: { type: [String], default: [] },
+      customServices: { type: [Schema.Types.Mixed], default: [] },
       targetRoles: { type: [String], default: [] },
       desiredCount: { type: Number, required: true, min: 1, max: 30 },
       notes: { type: String, default: '', trim: true, maxlength: 400 },
@@ -425,6 +542,12 @@ const LeadResearchJobSchema = new Schema<LeadResearchJobDocument>(
       totalTarget: { type: Number, default: 10, min: 1 },
       discoveredCount: { type: Number, default: 0, min: 0 },
       companiesDiscoveredCount: { type: Number, default: 0, min: 0 },
+      organizationsIdentified: { type: Number, default: 0, min: 0 },
+      organizationsRejected: { type: Number, default: 0, min: 0 },
+      organizationsNeedsReview: { type: Number, default: 0, min: 0 },
+      qualifiedOrganizationsCount: { type: Number, default: 0, min: 0 },
+      serviceOpportunitiesCount: { type: Number, default: 0, min: 0 },
+      publicContactsCount: { type: Number, default: 0, min: 0 },
       decisionMakersFoundCount: { type: Number, default: 0, min: 0 },
       verifiedEmailCount: { type: Number, default: 0, min: 0 },
       importedCount: { type: Number, default: 0, min: 0 },

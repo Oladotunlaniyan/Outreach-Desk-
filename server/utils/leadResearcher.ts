@@ -6,6 +6,7 @@ import { getDatabaseStatus } from '../config/db.ts';
 import { getEnvConfig, type ResearchEnrichmentMode } from '../config/env.ts';
 import {
   Campaign,
+  CustomResearchService,
   Lead,
   LeadResearchJob,
   Mailbox,
@@ -16,9 +17,12 @@ import {
   type FieldEvidenceEntry,
   type FieldEvidenceStatus,
   type LeadResearchJobDocument,
+  type ProspectDecisionMaker,
   type ProspectEmailVerification,
   type ProspectFieldEvidence,
+  type ProspectServiceOpportunity,
   type ProspectSocialLinks,
+  type QualificationStatus,
   type RelevanceBreakdown,
   type ResearchCandidateEntry,
   type ResearchProspectSubdoc,
@@ -74,30 +78,83 @@ import {
   youtubeDiscoveryAdapter,
   type DiscoveryCandidate,
 } from './research/sourceAdapters.ts';
+import {
+  buildServiceDrivenQueries,
+  createCustomServiceSchema,
+  customDocToServiceDefinition,
+  evaluateOrganizationServices,
+  resolveOrgTypeLabel,
+  resolveServicesForJob,
+  suggestRolesForServices,
+  type ResearchServiceDefinition,
+} from './research/serviceCatalogue.ts';
 
 /* -------------------------------------------------------------------------- */
 /*  Schemas & Types                                                           */
 /* -------------------------------------------------------------------------- */
 
-export const createResearchJobSchema = z.object({
-  industry: z.string().trim().min(2, 'Enter a target industry (at least 2 characters).').max(120),
-  location: z.string().trim().min(2, 'Enter a target location (at least 2 characters).').max(120),
-  targetRoles: z
-    .union([z.array(z.string().trim().min(1).max(80)), z.string().trim()])
+const stringListTransform = (maxItems = 25) =>
+  z
+    .union([z.array(z.string().trim().min(1).max(120)), z.string().trim()])
+    .optional()
+    .default([])
     .transform((val) => {
       const list = Array.isArray(val) ? val : val.split(/[,;|\n]+/);
-      const cleaned = Array.from(
-        new Set(list.map((item) => item.trim()).filter(Boolean))
-      ).slice(0, 10);
-      return cleaned;
-    })
-    .refine((roles) => roles.length >= 1, 'Enter at least one target decision-maker role.'),
-  desiredCount: z.coerce.number().int().min(1).max(30).default(10),
-  notes: z.string().trim().max(400).optional().default(''),
-  enrichmentMode: z.enum(['deterministic', 'hybrid', 'ai']).optional(),
-  category: z.enum(DISCOVERY_CATEGORIES).optional().default('businesses'),
-  runImmediately: z.boolean().optional().default(true),
-});
+      return Array.from(new Set(list.map((item) => item.trim()).filter(Boolean))).slice(0, maxItems);
+    });
+
+export const createResearchJobSchema = z
+  .object({
+    industry: z.string().trim().max(120).optional().default(''),
+    location: z.string().trim().max(120).optional().default(''),
+    locations: stringListTransform(12),
+    isGlobal: z.boolean().optional().default(false),
+    selectedServiceIds: z.array(z.string().trim().min(1).max(120)).max(40).optional().default([]),
+    targetOrgTypes: stringListTransform(20),
+    opportunitySignals: stringListTransform(20),
+    customServices: z.array(createCustomServiceSchema).max(20).optional().default([]),
+    targetRoles: z
+      .union([z.array(z.string().trim().min(1).max(80)), z.string().trim()])
+      .optional()
+      .default([])
+      .transform((val) => {
+        const list = Array.isArray(val) ? val : val.split(/[,;|\n]+/);
+        return Array.from(new Set(list.map((item) => item.trim()).filter(Boolean))).slice(0, 18);
+      }),
+    desiredCount: z.coerce.number().int().min(1).max(30).default(10),
+    notes: z.string().trim().max(400).optional().default(''),
+    enrichmentMode: z.enum(['deterministic', 'hybrid', 'ai']).optional(),
+    category: z.enum(DISCOVERY_CATEGORIES).optional().default('businesses'),
+    runImmediately: z.boolean().optional().default(true),
+  })
+  .superRefine((data, ctx) => {
+    const hasServices = data.selectedServiceIds.length > 0 || data.customServices.length > 0;
+    const hasIndustry = data.industry.trim().length >= 2;
+    const hasOrgTypes = data.targetOrgTypes.length > 0;
+    if (!hasServices && !hasIndustry && !hasOrgTypes) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Select at least one service, target organization type, or industry.',
+        path: ['industry'],
+      });
+    }
+    const hasLocation =
+      data.isGlobal || data.location.trim().length >= 2 || data.locations.length > 0;
+    if (!hasLocation) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Enter a target location or choose Global discovery.',
+        path: ['location'],
+      });
+    }
+    if (!hasServices && data.targetRoles.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Enter at least one target decision-maker role.',
+        path: ['targetRoles'],
+      });
+    }
+  });
 
 export const updateProspectSchema = z.object({
   fullName: z.string().trim().max(160).optional(),
@@ -110,6 +167,7 @@ export const updateProspectSchema = z.object({
     .optional()
     .refine((v) => !v || z.string().email().safeParse(v).success, 'Invalid email format.'),
   reviewStatus: z.enum(['pending', 'approved', 'rejected']).optional(),
+  qualificationStatus: z.enum(['qualified', 'needs_review', 'rejected']).optional(),
   draftSubject: z.string().trim().max(250).optional(),
   draftText: z.string().max(15000).optional(),
 });
@@ -545,8 +603,15 @@ const COMMON_PROSPECT_PATHS = [
   '/our-team',
   '/team',
   '/people',
+  '/developers',
+  '/docs',
+  '/community',
+  '/events',
+  '/speakers',
+  '/programmes',
   '/services',
   '/solutions',
+  '/careers',
   '/author',
   '/profile',
 ];
@@ -595,10 +660,13 @@ function extractSameOriginContactLinks(html: string, baseUrl: string, maxLinks =
 
     let score = 0;
     if (/\b(contact|contact-us|get-in-touch|reach-us|inquiry)\b/.test(combined)) score += 12;
-    if (/\b(team|leadership|founders|people|staff|management|our-team|executives|partners|author|profile)\b/.test(combined)) {
+    if (/\b(team|leadership|founders|people|staff|management|our-team|executives|partners|author|profile|organizers)\b/.test(combined)) {
       score += 10;
     }
-    if (/\b(about|about-us|company|who-we-are|overview)\b/.test(combined)) score += 7;
+    if (/\b(developers|docs|documentation|api|sdk|community|events|hackathon|speakers|programmes|programs|training|workshops)\b/.test(combined)) {
+      score += 8;
+    }
+    if (/\b(about|about-us|company|who-we-are|overview|careers)\b/.test(combined)) score += 7;
     if (/\b(services|solutions|practice|locations|offices)\b/.test(combined)) score += 5;
 
     if (score > 0) {
@@ -2168,6 +2236,48 @@ CRITICAL ANTI-FABRICATION RULES:
       ...(verifiedLinkedIn.value ? { linkedin: verifiedLinkedIn.value } : {}),
     };
 
+    const resolvedServices = getJobResolvedServices(job);
+    const decisionMakers = buildProspectDecisionMakers({
+      det: detExtras,
+      primaryEmail: finalEmail,
+      primaryEmailConfidence: finalEmailConfidence,
+      primaryEmailVerification: emailVerification,
+      resolvedServices,
+      fallbackFullName: verifiedName.value,
+      fallbackRole: verifiedRole.value,
+      fallbackLinkedIn: verifiedLinkedIn.value,
+      fallbackSourceUrl: verifiedName.evidence.sourceUrl || ev.candidate.website,
+    });
+
+    const evalSummary = evaluateOrganizationServices({
+      company: companyName,
+      domain: ev.candidate.domain,
+      website: ev.crawl?.website || ev.candidate.website,
+      businessSummary: verifiedSummary.value,
+      pages: buildDeterministicCandidatePages(ev),
+      snippet: ev.candidate.snippet,
+      searchSourceUrl: ev.candidate.searchSourceUrl,
+      decisionMakers,
+      hasVerifiedOrPublishedEmail:
+        finalEmailConfidence === 'verified_published' ||
+        finalEmailConfidence === 'published_generic',
+      hasAnyEmail: Boolean(finalEmail),
+      hasPhoneOrContactPage:
+        Boolean(detExtras.preferredPhone?.phone) ||
+        detExtras.contacts.contactPageUrls.length > 0,
+      crawledPagesCount: ev.crawl?.crawledUrls?.length || 0,
+      services: resolvedServices,
+      targetOrgTypes: job.query.targetOrgTypes || [],
+      targetRoles: job.query.targetRoles || [],
+      userOpportunitySignals: job.query.opportunitySignals || [],
+      industry: job.query.industry,
+    });
+
+    const finalScore =
+      resolvedServices.length > 0 && evalSummary.overallRelevanceScore > 0
+        ? Math.round(evalSummary.overallRelevanceScore * 0.65 + relevance.score * 0.35)
+        : relevance.score;
+
     extracted.push({
       company: companyName,
       domain: ev.candidate.domain,
@@ -2175,6 +2285,11 @@ CRITICAL ANTI-FABRICATION RULES:
       location: verifiedLocation.value,
       website: ev.crawl?.website || ev.candidate.website,
       businessSummary: verifiedSummary.value,
+      organizationTypes: evalSummary.organizationTypes,
+      qualificationStatus: evalSummary.qualificationStatus,
+      rejectionReason: evalSummary.rejectionReason,
+      serviceOpportunities: evalSummary.serviceOpportunities,
+      decisionMakers,
       fullName: verifiedName.value,
       firstName,
       lastName,
@@ -2186,7 +2301,7 @@ CRITICAL ANTI-FABRICATION RULES:
       emailVerification,
       fieldEvidence,
       evidenceConfidence,
-      relevanceScore: relevance.score,
+      relevanceScore: finalScore,
       relevanceBreakdown: relevance.breakdown,
       sourceUrls: ev.allSourceUrls,
       linkedinUrl: verifiedLinkedIn.value,
@@ -2194,7 +2309,11 @@ CRITICAL ANTI-FABRICATION RULES:
       sourceAdapter: ev.candidate.sourceAdapter || 'web_search',
       enrichmentModeUsed: 'ai',
       ...(ev.candidate.channelMeta ? { channelMeta: ev.candidate.channelMeta } : {}),
-      relevanceNotes: item.relevanceNotes || '',
+      relevanceNotes:
+        (evalSummary.summaryReason
+          ? `${evalSummary.summaryReason} · ${item.relevanceNotes || ''}`
+          : item.relevanceNotes || ''
+        ).slice(0, 580),
     });
   }
 
@@ -2450,6 +2569,114 @@ async function resolveDeterministicEmailWithVerification(
   };
 }
 
+function getJobResolvedServices(job: LeadResearchJobDocument): ResearchServiceDefinition[] {
+  const embeddedCustom = (job.query.customServices || []).map((cs) =>
+    customDocToServiceDefinition(cs as Parameters<typeof customDocToServiceDefinition>[0])
+  );
+  return resolveServicesForJob(job.query.selectedServiceIds || [], embeddedCustom);
+}
+
+function buildProspectDecisionMakers(params: {
+  det: DeterministicCandidateEnrichment;
+  primaryEmail: string;
+  primaryEmailConfidence: EmailConfidenceLevel;
+  primaryEmailVerification: ProspectEmailVerification;
+  resolvedServices: ResearchServiceDefinition[];
+  fallbackFullName?: string;
+  fallbackRole?: string;
+  fallbackLinkedIn?: string;
+  fallbackSourceUrl?: string;
+}): ProspectDecisionMaker[] {
+  const {
+    det,
+    primaryEmail,
+    primaryEmailConfidence,
+    primaryEmailVerification,
+    resolvedServices,
+    fallbackFullName = '',
+    fallbackRole = '',
+    fallbackLinkedIn = '',
+    fallbackSourceUrl = '',
+  } = params;
+
+  const list: ProspectDecisionMaker[] = [];
+  const seenNames = new Set<string>();
+
+  const matchServicesForRole = (role: string): string[] => {
+    if (!role || resolvedServices.length === 0) return [];
+    const rLower = role.toLowerCase();
+    return resolvedServices
+      .filter((svc) =>
+        svc.decisionMakerRoles.some((target) => {
+          const tLower = target.toLowerCase();
+          const toks = tLower.split(/\s+/).filter((t) => t.length >= 2);
+          return rLower.includes(tLower) || (toks.length > 0 && toks.every((t) => rLower.includes(t)));
+        })
+      )
+      .map((s) => s.id);
+  };
+
+  for (const cand of det.identity.candidates.slice(0, 6)) {
+    const key = cand.fullName.toLowerCase().trim();
+    if (!key || seenNames.has(key)) continue;
+    seenNames.add(key);
+
+    const parts = splitNameParts(cand.fullName);
+    const personalEmail = cand.email || '';
+    const hasPersonalEmail = Boolean(personalEmail);
+    const fallbackMatchesThisPerson =
+      !hasPersonalEmail &&
+      primaryEmail &&
+      primaryEmailConfidence === 'verified_published' &&
+      list.length === 0 &&
+      det.identity.candidates.length === 1;
+    const assignedEmail = hasPersonalEmail
+      ? personalEmail
+      : fallbackMatchesThisPerson
+        ? primaryEmail
+        : '';
+
+    list.push({
+      fullName: cand.fullName,
+      firstName: parts.firstName,
+      lastName: parts.lastName,
+      role: cand.role || '',
+      email: assignedEmail,
+      emailConfidence: assignedEmail
+        ? isRoleBasedEmail(assignedEmail)
+          ? 'published_generic'
+          : 'verified_published'
+        : 'not_found',
+      ...(assignedEmail && assignedEmail === primaryEmail
+        ? { emailVerification: primaryEmailVerification }
+        : {}),
+      linkedinUrl: cand.linkedinUrl || '',
+      sourceUrl: cand.sourceUrl || '',
+      extractionMethod: cand.extractionMethod || '',
+      matchedServiceIds: matchServicesForRole(cand.role || ''),
+    });
+  }
+
+  if (list.length === 0 && fallbackFullName.trim()) {
+    const parts = splitNameParts(fallbackFullName);
+    list.push({
+      fullName: fallbackFullName.trim(),
+      firstName: parts.firstName,
+      lastName: parts.lastName,
+      role: fallbackRole.trim(),
+      email: primaryEmail,
+      emailConfidence: primaryEmailConfidence,
+      emailVerification: primaryEmailVerification,
+      linkedinUrl: fallbackLinkedIn,
+      sourceUrl: fallbackSourceUrl,
+      extractionMethod: 'verified_primary_contact',
+      matchedServiceIds: matchServicesForRole(fallbackRole),
+    });
+  }
+
+  return list;
+}
+
 async function enrichCandidateDeterministically(
   job: LeadResearchJobDocument,
   ev: PreparedCandidateEvidence,
@@ -2554,6 +2781,47 @@ async function enrichCandidateDeterministically(
     ev,
   });
 
+  const resolvedServices = getJobResolvedServices(job);
+  const decisionMakers = buildProspectDecisionMakers({
+    det,
+    primaryEmail: emailResolved.email,
+    primaryEmailConfidence: emailResolved.emailConfidence,
+    primaryEmailVerification: emailResolved.emailVerification,
+    resolvedServices,
+    fallbackFullName: fullName,
+    fallbackRole: role,
+    fallbackLinkedIn: linkedinUrl,
+    fallbackSourceUrl: det.registry.fullName.sourceUrl || ev.candidate.website,
+  });
+
+  const evalSummary = evaluateOrganizationServices({
+    company: companyName,
+    domain: ev.candidate.domain,
+    website: ev.crawl?.website || ev.candidate.website,
+    businessSummary,
+    pages: pages.map((p) => ({ url: p.url, title: p.title, text: p.text })),
+    snippet: ev.candidate.snippet,
+    searchSourceUrl: ev.candidate.searchSourceUrl,
+    decisionMakers,
+    hasVerifiedOrPublishedEmail:
+      emailResolved.emailConfidence === 'verified_published' ||
+      emailResolved.emailConfidence === 'published_generic',
+    hasAnyEmail: Boolean(emailResolved.email),
+    hasPhoneOrContactPage:
+      Boolean(det.preferredPhone?.phone) || det.contacts.contactPageUrls.length > 0,
+    crawledPagesCount: ev.crawl?.crawledUrls?.length || 0,
+    services: resolvedServices,
+    targetOrgTypes: job.query.targetOrgTypes || [],
+    targetRoles: job.query.targetRoles || [],
+    userOpportunitySignals: job.query.opportunitySignals || [],
+    industry: job.query.industry,
+  });
+
+  const finalRelevanceScore =
+    resolvedServices.length > 0 && evalSummary.overallRelevanceScore > 0
+      ? Math.round(evalSummary.overallRelevanceScore * 0.65 + relevance.score * 0.35)
+      : relevance.score;
+
   const socialLinks: ProspectSocialLinks = {
     ...det.contacts.socialLinks,
     ...(ev.candidate.channelMeta?.channelUrl && !det.contacts.socialLinks.youtube
@@ -2562,7 +2830,7 @@ async function enrichCandidateDeterministically(
   };
 
   const relevanceNotesParts = [
-    `Deterministic enrichment (${modeLabel})`,
+    evalSummary.summaryReason || `Deterministic enrichment (${modeLabel})`,
     ev.candidate.channelMeta?.subscriberCount != null
       ? `YouTube subscribers: ${ev.candidate.channelMeta.subscriberCount.toLocaleString()}`
       : '',
@@ -2581,6 +2849,11 @@ async function enrichCandidateDeterministically(
       location,
       website: ev.crawl?.website || ev.candidate.website,
       businessSummary,
+      organizationTypes: evalSummary.organizationTypes,
+      qualificationStatus: evalSummary.qualificationStatus,
+      rejectionReason: evalSummary.rejectionReason,
+      serviceOpportunities: evalSummary.serviceOpportunities,
+      decisionMakers,
       fullName,
       firstName,
       lastName,
@@ -2592,7 +2865,7 @@ async function enrichCandidateDeterministically(
       emailVerification: emailResolved.emailVerification,
       fieldEvidence,
       evidenceConfidence,
-      relevanceScore: relevance.score,
+      relevanceScore: finalRelevanceScore,
       relevanceBreakdown: relevance.breakdown,
       sourceUrls: ev.allSourceUrls,
       linkedinUrl,
@@ -2640,13 +2913,14 @@ async function runHybridBatchProspects(
   );
   const deterministicItems: Array<{
     ev: PreparedCandidateEvidence;
+    det: DeterministicCandidateEnrichment;
     prospect: Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>;
   }> = [];
 
   for (const ev of evidenceBatch) {
     const enriched = await enrichCandidateDeterministically(job, ev, seenEmails, 'hybrid', deps);
     if (enriched) {
-      deterministicItems.push({ ev, prospect: enriched.prospect });
+      deterministicItems.push({ ev, det: enriched.det, prospect: enriched.prospect });
     }
   }
 
@@ -2693,7 +2967,7 @@ async function runHybridBatchProspects(
 
   const aiByDomain = new Map(aiResults.map((r) => [r.domain.toLowerCase(), r]));
 
-  return deterministicItems.map(({ ev, prospect }) => {
+  return deterministicItems.map(({ ev, det, prospect }) => {
     const aiMatch = aiByDomain.get(prospect.domain.toLowerCase());
     if (!aiMatch) return prospect;
 
@@ -2769,6 +3043,57 @@ async function runHybridBatchProspects(
       ev,
     });
 
+    const resolvedServices = getJobResolvedServices(job);
+    const decisionMakers = buildProspectDecisionMakers({
+      det,
+      primaryEmail: email,
+      primaryEmailConfidence: emailConfidence,
+      primaryEmailVerification: emailVerification || {
+        status: 'unavailable',
+        domain: ev.candidate.domain,
+        syntaxValid: false,
+        isDisposable: false,
+        isRoleBased: false,
+        dnsStatus: 'skipped',
+        hasMx: false,
+        mxHosts: [],
+        note: '',
+      },
+      resolvedServices,
+      fallbackFullName: fullName,
+      fallbackRole: role,
+      fallbackLinkedIn: linkedinUrl,
+      fallbackSourceUrl: mergedFieldEvidence.fullName.sourceUrl || ev.candidate.website,
+    });
+
+    const pages = buildDeterministicCandidatePages(ev);
+    const evalSummary = evaluateOrganizationServices({
+      company: prospect.company,
+      domain: ev.candidate.domain,
+      website: prospect.website,
+      businessSummary,
+      pages: pages.map((p) => ({ url: p.url, title: p.title, text: p.text })),
+      snippet: ev.candidate.snippet,
+      searchSourceUrl: ev.candidate.searchSourceUrl,
+      decisionMakers,
+      hasVerifiedOrPublishedEmail:
+        emailConfidence === 'verified_published' || emailConfidence === 'published_generic',
+      hasAnyEmail: Boolean(email),
+      hasPhoneOrContactPage:
+        Boolean(prospect.phone) || det.contacts.contactPageUrls.length > 0,
+      crawledPagesCount: ev.crawl?.crawledUrls?.length || 0,
+      services: resolvedServices,
+      targetOrgTypes: job.query.targetOrgTypes || [],
+      targetRoles: job.query.targetRoles || [],
+      userOpportunitySignals: job.query.opportunitySignals || [],
+      industry: job.query.industry,
+    });
+
+    const finalRelevanceScore =
+      resolvedServices.length > 0 && evalSummary.overallRelevanceScore > 0
+        ? Math.round(evalSummary.overallRelevanceScore * 0.65 + relevance.score * 0.35)
+        : relevance.score;
+
     return {
       ...prospect,
       fullName,
@@ -2784,10 +3109,16 @@ async function runHybridBatchProspects(
       emailVerification,
       fieldEvidence: mergedFieldEvidence,
       evidenceConfidence,
-      relevanceScore: relevance.score,
+      organizationTypes: evalSummary.organizationTypes,
+      qualificationStatus: evalSummary.qualificationStatus,
+      rejectionReason: evalSummary.rejectionReason,
+      serviceOpportunities: evalSummary.serviceOpportunities,
+      decisionMakers,
+      relevanceScore: finalRelevanceScore,
       relevanceBreakdown: relevance.breakdown,
       enrichmentModeUsed: 'hybrid',
-      relevanceNotes: aiMatch.relevanceNotes || prospect.relevanceNotes,
+      relevanceNotes:
+        evalSummary.summaryReason || aiMatch.relevanceNotes || prospect.relevanceNotes,
     };
   });
 }
@@ -2958,7 +3289,48 @@ const WORKER_LEASE_MS = 90_000;
 
 const DEFAULT_MAX_SEARCH_BUDGET = 8;
 
+function hasMultiServiceConfig(job: Pick<LeadResearchJobDocument, 'query'>): boolean {
+  return (
+    (job.query.selectedServiceIds?.length || 0) > 0 ||
+    (job.query.customServices?.length || 0) > 0
+  );
+}
+
+function countQualifiedOrganizations(prospects: ResearchProspectSubdoc[]): number {
+  return prospects.filter((p) => p.qualificationStatus === 'qualified').length;
+}
+
 export function buildSearchQueriesForJob(query: LeadResearchJobDocument['query']): string[] {
+  const embeddedCustom = (query.customServices || []).map((cs) =>
+    customDocToServiceDefinition(cs as Parameters<typeof customDocToServiceDefinition>[0])
+  );
+  const resolvedServices = resolveServicesForJob(query.selectedServiceIds || [], embeddedCustom);
+  const useMultiService =
+    resolvedServices.length > 0 ||
+    (query.targetOrgTypes?.length || 0) > 0 ||
+    Boolean(query.isGlobal) ||
+    (query.locations?.length || 0) > 1;
+
+  if (useMultiService) {
+    const locations = query.isGlobal
+      ? []
+      : query.locations && query.locations.length > 0
+        ? query.locations
+        : query.location
+          ? [query.location]
+          : [];
+    return buildServiceDrivenQueries({
+      services: resolvedServices,
+      industry: query.industry,
+      locations,
+      targetOrgTypes: query.targetOrgTypes || [],
+      targetRoles: query.targetRoles || [],
+      opportunitySignals: query.opportunitySignals || [],
+      notes: query.notes || '',
+      round: 0,
+    });
+  }
+
   const rolesSnippet = query.targetRoles.slice(0, 3).join(' OR ');
   const focus = query.notes ? ` ${query.notes}` : '';
   return [
@@ -2973,6 +3345,37 @@ export function buildTopUpSearchQueries(
   executedQueries: string[],
   topUpRound: number
 ): string[] {
+  const embeddedCustom = (query.customServices || []).map((cs) =>
+    customDocToServiceDefinition(cs as Parameters<typeof customDocToServiceDefinition>[0])
+  );
+  const resolvedServices = resolveServicesForJob(query.selectedServiceIds || [], embeddedCustom);
+  const useMultiService =
+    resolvedServices.length > 0 ||
+    (query.targetOrgTypes?.length || 0) > 0 ||
+    Boolean(query.isGlobal) ||
+    (query.locations?.length || 0) > 1;
+
+  if (useMultiService) {
+    const locations = query.isGlobal
+      ? []
+      : query.locations && query.locations.length > 0
+        ? query.locations
+        : query.location
+          ? [query.location]
+          : [];
+    return buildServiceDrivenQueries({
+      services: resolvedServices,
+      industry: query.industry,
+      locations,
+      targetOrgTypes: query.targetOrgTypes || [],
+      targetRoles: query.targetRoles || [],
+      opportunitySignals: query.opportunitySignals || [],
+      notes: query.notes || '',
+      round: topUpRound + 1,
+      executedQueries,
+    });
+  }
+
   const executedSet = new Set(executedQueries.map((q) => q.trim().toLowerCase()));
   const primaryRole = query.targetRoles[0] || 'Founder';
   const secondaryRole = query.targetRoles[1] || 'Managing Partner';
@@ -2989,7 +3392,9 @@ export function buildTopUpSearchQueries(
 
   // Vary order slightly across rounds while strictly deduplicating against executed queries
   const rotated =
-    topUpRound > 0 ? [...pool.slice(topUpRound % pool.length), ...pool.slice(0, topUpRound % pool.length)] : pool;
+    topUpRound > 0
+      ? [...pool.slice(topUpRound % pool.length), ...pool.slice(0, topUpRound % pool.length)]
+      : pool;
 
   return Array.from(new Set(rotated))
     .filter((q) => !executedSet.has(q.trim().toLowerCase()));
@@ -3006,9 +3411,44 @@ export function recomputeJobCounts(job: LeadResearchJobDocument): void {
     if (p.domain) uniqueCompanyDomains.add(p.domain);
   }
   job.progress.companiesDiscoveredCount = uniqueCompanyDomains.size;
-  job.progress.decisionMakersFoundCount = prospects.filter(
-    (p) => Boolean(p.fullName && p.fullName.trim())
+  const rejectedCount = job.progress.organizationsRejected || 0;
+  job.progress.organizationsIdentified = Math.max(
+    job.progress.organizationsIdentified || 0,
+    uniqueCompanyDomains.size,
+    prospects.length + rejectedCount
+  );
+  job.progress.organizationsNeedsReview = prospects.filter(
+    (p) => p.qualificationStatus === 'needs_review'
   ).length;
+  job.progress.qualifiedOrganizationsCount = prospects.filter(
+    (p) => p.qualificationStatus === 'qualified'
+  ).length;
+  job.progress.serviceOpportunitiesCount = prospects.reduce(
+    (sum, p) => sum + (p.serviceOpportunities?.length || 0),
+    0
+  );
+
+  let dmCount = 0;
+  let publicContacts = 0;
+  for (const p of prospects) {
+    if (p.decisionMakers && p.decisionMakers.length > 0) {
+      dmCount += p.decisionMakers.filter((dm) => Boolean(dm.fullName && dm.fullName.trim())).length;
+    } else if (p.fullName && p.fullName.trim()) {
+      dmCount += 1;
+    }
+
+    const dmEmails = (p.decisionMakers || [])
+      .map((dm) => dm.email?.trim().toLowerCase())
+      .filter((e) => Boolean(e));
+    const hasPrimaryVerified =
+      p.emailConfidence === 'verified_published' || p.emailConfidence === 'published_generic';
+    if (hasPrimaryVerified || dmEmails.length > 0 || Boolean(p.phone)) {
+      publicContacts += Math.max(1, new Set([p.email?.toLowerCase(), ...dmEmails].filter(Boolean)).size);
+    }
+  }
+
+  job.progress.decisionMakersFoundCount = dmCount;
+  job.progress.publicContactsCount = publicContacts;
   job.progress.verifiedEmailCount = prospects.filter(
     (p) => p.emailConfidence === 'verified_published' || p.emailConfidence === 'published_generic'
   ).length;
@@ -3031,11 +3471,95 @@ export async function createLeadResearchJob(
   const resolvedMode = data.enrichmentMode ?? deps.enrichmentMode ?? env.researchEnrichmentMode;
   const resolvedCategory: DiscoveryCategory = data.category ?? 'businesses';
 
+  const inlineCustomDefs = (data.customServices || []).map((cs) =>
+    customDocToServiceDefinition({
+      serviceId: cs.serviceId,
+      name: cs.name,
+      categoryId: cs.categoryId,
+      categoryName: cs.categoryName,
+      description: cs.description,
+      deliverables: cs.deliverables,
+      idealCustomerProfile: cs.idealCustomerProfile,
+      targetOrgTypes: cs.targetOrgTypes,
+      relevantIndustries: cs.relevantIndustries,
+      decisionMakerRoles: cs.decisionMakerRoles,
+      opportunitySignals: cs.opportunitySignals,
+      exclusionCriteria: cs.exclusionCriteria,
+      queryTemplates: cs.queryTemplates,
+    })
+  );
+
+  let dbCustomDefs: ResearchServiceDefinition[] = [];
+  if (data.selectedServiceIds.length > 0 && getDatabaseStatus().connected) {
+    const dbCustomDocs = await CustomResearchService.find({
+      serviceId: { $in: data.selectedServiceIds },
+    }).lean();
+    dbCustomDefs = dbCustomDocs.map((doc) => customDocToServiceDefinition(doc));
+  }
+
+  const mergedCustomById = new Map<string, ResearchServiceDefinition>();
+  for (const def of [...dbCustomDefs, ...inlineCustomDefs]) {
+    mergedCustomById.set(def.id, def);
+  }
+  const customServiceDefs = Array.from(mergedCustomById.values());
+  const resolvedServices = resolveServicesForJob(data.selectedServiceIds, customServiceDefs);
+
+  const resolvedLocations = data.isGlobal
+    ? ['Global']
+    : data.locations.length > 0
+      ? data.locations
+      : data.location.trim()
+        ? [data.location.trim()]
+        : [];
+  const resolvedLocationDisplay = data.isGlobal
+    ? 'Global'
+    : data.location.trim() || resolvedLocations.join(', ');
+
+  const resolvedRoles =
+    data.targetRoles.length > 0
+      ? data.targetRoles
+      : resolvedServices.length > 0
+        ? suggestRolesForServices(resolvedServices)
+        : ['Founder', 'Director'];
+
+  const resolvedIndustry =
+    data.industry.trim() ||
+    (resolvedServices.length > 0
+      ? resolvedServices
+          .slice(0, 2)
+          .map((s) => s.name)
+          .join(' + ')
+          .slice(0, 115)
+      : data.targetOrgTypes.slice(0, 2).map(resolveOrgTypeLabel).join(', ') ||
+        'Organizations');
+
+  const storedCustomServices = customServiceDefs.map((s) => ({
+    serviceId: s.id,
+    name: s.name,
+    categoryId: s.categoryId,
+    categoryName: s.categoryName,
+    description: s.description,
+    deliverables: s.deliverables,
+    idealCustomerProfile: s.idealCustomerProfile,
+    targetOrgTypes: s.targetOrgTypes,
+    relevantIndustries: s.relevantIndustries,
+    decisionMakerRoles: s.decisionMakerRoles,
+    opportunitySignals: s.opportunitySignals.map((sig) => sig.label),
+    exclusionCriteria: s.exclusionCriteria,
+    queryTemplates: s.queryTemplates,
+  }));
+
   const job = await LeadResearchJob.create({
     query: {
-      industry: data.industry,
-      location: data.location,
-      targetRoles: data.targetRoles,
+      industry: resolvedIndustry,
+      location: resolvedLocationDisplay,
+      locations: resolvedLocations,
+      isGlobal: Boolean(data.isGlobal),
+      selectedServiceIds: data.selectedServiceIds,
+      targetOrgTypes: data.targetOrgTypes,
+      opportunitySignals: data.opportunitySignals,
+      customServices: storedCustomServices,
+      targetRoles: resolvedRoles,
       desiredCount: data.desiredCount,
       notes: data.notes,
       enrichmentMode: resolvedMode,
@@ -3046,6 +3570,12 @@ export async function createLeadResearchJob(
       totalTarget: data.desiredCount,
       discoveredCount: 0,
       companiesDiscoveredCount: 0,
+      organizationsIdentified: 0,
+      organizationsRejected: 0,
+      organizationsNeedsReview: 0,
+      qualifiedOrganizationsCount: 0,
+      serviceOpportunitiesCount: 0,
+      publicContactsCount: 0,
       decisionMakersFoundCount: 0,
       verifiedEmailCount: 0,
       importedCount: 0,
@@ -3192,7 +3722,8 @@ async function performModularDiscoveryForQuery(
 
 function isDuplicateProspectWithinJob(
   existingProspects: ResearchProspectSubdoc[],
-  candidate: Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>
+  candidate: Omit<ResearchProspectSubdoc, '_id' | 'duplicateStatus' | 'reviewStatus' | 'draftEmail'>,
+  enforceOnePerOrganization = false
 ): boolean {
   const emailLower = (candidate.email || '').trim().toLowerCase();
   const domainLower = (candidate.domain || '').trim().toLowerCase();
@@ -3206,6 +3737,7 @@ function isDuplicateProspectWithinJob(
 
     if (emailLower && exEmail && emailLower === exEmail) return true;
     if (domainLower && exDomain === domainLower) {
+      if (enforceOnePerOrganization) return true;
       domainCount += 1;
       if (nameLower && exName && nameLower === exName) return true;
       if (!nameLower || !exName) return true;
@@ -3304,8 +3836,12 @@ export async function runResearchJobUntilStop(
       }
     }
 
+    const multiService = hasMultiServiceConfig(job);
+    const currentProgressCount = () =>
+      multiService ? countQualifiedOrganizations(job.prospects) : job.prospects.length;
+
     // Phase 2 + Controlled Discovery Top-Up Loop
-    while (job.prospects.length < job.query.desiredCount) {
+    while (currentProgressCount() < job.query.desiredCount) {
       const latestControl = await LeadResearchJob.findById(jobId).select('status').lean();
       if (!latestControl || latestControl.status === 'Paused' || latestControl.status === 'Cancelled') {
         job.status = latestControl?.status || 'Paused';
@@ -3372,8 +3908,21 @@ export async function runResearchJobUntilStop(
 
         const newProspects: ResearchProspectSubdoc[] = [];
         for (const item of enrichedBatch.prospects) {
-          if (job.prospects.length + newProspects.length >= job.query.desiredCount) break;
-          if (isDuplicateProspectWithinJob([...job.prospects, ...newProspects], item)) continue;
+          if (multiService) {
+            if (item.qualificationStatus === 'rejected') {
+              job.progress.organizationsRejected = (job.progress.organizationsRejected || 0) + 1;
+              continue;
+            }
+            const qualifiedSoFar =
+              countQualifiedOrganizations(job.prospects) +
+              newProspects.filter((p) => p.qualificationStatus === 'qualified').length;
+            if (qualifiedSoFar >= job.query.desiredCount) break;
+          } else {
+            if (job.prospects.length + newProspects.length >= job.query.desiredCount) break;
+          }
+          if (isDuplicateProspectWithinJob([...job.prospects, ...newProspects], item, multiService)) {
+            continue;
+          }
           newProspects.push({
             ...item,
             duplicateStatus: { isDuplicate: false, matchType: 'none', reason: '' },
@@ -3393,13 +3942,15 @@ export async function runResearchJobUntilStop(
         job.progress.processedCandidateCount = endIdx;
         job.progress.currentBatch = batchNumber;
         recomputeJobCounts(job);
-        job.progress.lastStepMessage = `Processed batch ${batchNumber} (${enrichedBatch.mode}) — ${job.prospects.length}/${job.query.desiredCount} prospects found`;
+        job.progress.lastStepMessage = multiService
+          ? `Processed batch ${batchNumber} (${enrichedBatch.mode}) — ${countQualifiedOrganizations(job.prospects)}/${job.query.desiredCount} qualified organizations`
+          : `Processed batch ${batchNumber} (${enrichedBatch.mode}) — ${job.prospects.length}/${job.query.desiredCount} prospects found`;
         await job.save();
 
         if (deps.singleStep) {
           const hasMoreQueued = job.progress.processedCandidateCount < job.rawCandidates.length;
           const canTopUpMore =
-            job.prospects.length < job.query.desiredCount &&
+            currentProgressCount() < job.query.desiredCount &&
             (job.searchQueriesExecuted?.length || 0) < maxSearchBudget &&
             job.rawCandidates.length < maxCandidates;
 
@@ -3414,7 +3965,7 @@ export async function runResearchJobUntilStop(
 
         if (
           job.progress.processedCandidateCount < job.rawCandidates.length &&
-          job.prospects.length < job.query.desiredCount
+          currentProgressCount() < job.query.desiredCount
         ) {
           await sleepFn(
             enrichedBatch.mode === 'deterministic' || deps.completionFn ? 0 : 1000
@@ -3482,10 +4033,20 @@ export async function runResearchJobUntilStop(
     job.completedAt = new Date();
     job.workerLease = undefined;
     recomputeJobCounts(job);
-    job.progress.lastStepMessage =
-      job.prospects.length >= job.query.desiredCount
-        ? `Completed: ${job.prospects.length} prospect(s) ready for review`
-        : `Completed (${job.prospects.length}/${job.query.desiredCount} prospects found within search budget)`;
+    if (multiService) {
+      const qualified = countQualifiedOrganizations(job.prospects);
+      const needsReview = job.progress.organizationsNeedsReview || 0;
+      const rejected = job.progress.organizationsRejected || 0;
+      job.progress.lastStepMessage =
+        qualified >= job.query.desiredCount
+          ? `Completed: ${qualified} qualified organization(s) ready for review`
+          : `Completed (${qualified}/${job.query.desiredCount} qualified, ${needsReview} needs review, ${rejected} rejected)`;
+    } else {
+      job.progress.lastStepMessage =
+        job.prospects.length >= job.query.desiredCount
+          ? `Completed: ${job.prospects.length} prospect(s) ready for review`
+          : `Completed (${job.prospects.length}/${job.query.desiredCount} prospects found within search budget)`;
+    }
     await job.save();
     return job;
   } catch (err) {
@@ -3597,8 +4158,17 @@ export async function generateResearchDraftEmails(
       continue;
     }
 
+    const topOpportunities = (prospect.serviceOpportunities || []).slice(0, 3);
+    const serviceNamesText = topOpportunities.map((op) => op.serviceName).join(', ');
+    const signalsText = topOpportunities
+      .flatMap((op) => op.opportunitySignals.map((sig) => `${sig.label}: ${sig.evidenceSnippet}`))
+      .slice(0, 3)
+      .join('; ');
+
     const researchNotes = [
       prospect.businessSummary,
+      serviceNamesText ? `Matched services: ${serviceNamesText}` : '',
+      signalsText ? `Observed opportunity signals: ${signalsText}` : '',
       prospect.relevanceNotes ? `Fit: ${prospect.relevanceNotes}` : '',
       prospect.sourceUrls.length > 0
         ? `Researched sources: ${prospect.sourceUrls.slice(0, 3).join(', ')}`
@@ -3644,7 +4214,9 @@ export async function generateResearchDraftEmails(
             length: length as AiEmailLength,
             objective:
               objective ||
-              `First-touch outreach to ${prospect.company} based on verified website research.`,
+              (serviceNamesText
+                ? `First-touch outreach to ${prospect.company} proposing ${serviceNamesText} based on verified website evidence.`
+                : `First-touch outreach to ${prospect.company} based on verified website research.`),
             instructions,
             useSenderProfile,
             includeWritingSamples,
@@ -3804,8 +4376,20 @@ export async function importApprovedResearchProspects(
       .slice(0, 32);
 
     const safeSourceUrls = Array.isArray(p.sourceUrls) ? p.sourceUrls : [];
+    const matchedServices = (p.serviceOpportunities || []).map((op) => op.serviceName);
+    const topSignals = (p.serviceOpportunities || [])
+      .flatMap((op) => op.opportunitySignals.map((sig) => `${sig.label}: ${sig.evidenceSnippet}`))
+      .slice(0, 4);
+    const additionalDms = (p.decisionMakers || [])
+      .map((dm) => `${dm.fullName}${dm.role ? ` (${dm.role})` : ''}${dm.email ? ` <${dm.email}>` : ''}`)
+      .slice(0, 5);
+
     const noteParts = [
       p.businessSummary ? `Business summary: ${p.businessSummary}` : '',
+      matchedServices.length > 0 ? `Matched services: ${matchedServices.join(', ')}` : '',
+      p.qualificationStatus ? `Qualification: ${p.qualificationStatus}` : '',
+      topSignals.length > 0 ? `Opportunity signals:\n- ${topSignals.join('\n- ')}` : '',
+      additionalDms.length > 0 ? `Decision-makers: ${additionalDms.join('; ')}` : '',
       `Email confidence: ${p.emailConfidence || 'not_found'} (${p.emailEvidence?.verificationNote || 'Verified via research'})`,
       p.emailEvidence?.foundOnUrl ? `Contact found on: ${p.emailEvidence.foundOnUrl}` : '',
       safeSourceUrls.length > 0 ? `Sources: ${safeSourceUrls.join(', ')}` : '',
@@ -3817,6 +4401,18 @@ export async function importApprovedResearchProspects(
       enrichmentModeUsed: p.enrichmentModeUsed || job.query.enrichmentMode || 'deterministic',
       researchSources: safeSourceUrls.slice(0, 4).join(' | '),
     };
+    if (matchedServices.length > 0) {
+      customFields.matchedServices = matchedServices.join(' | ').slice(0, 400);
+    }
+    if (p.qualificationStatus) {
+      customFields.qualificationStatus = p.qualificationStatus;
+    }
+    if ((p.organizationTypes || []).length > 0) {
+      customFields.organizationTypes = (p.organizationTypes || []).join(', ').slice(0, 200);
+    }
+    if (topSignals.length > 0) {
+      customFields.opportunitySignals = topSignals.join(' | ').slice(0, 500);
+    }
     if (p.phone) {
       customFields.phone = p.phone.slice(0, 60);
     }
@@ -3833,6 +4429,17 @@ export async function importApprovedResearchProspects(
       customFields.aiDraftBody = p.draftEmail.text.slice(0, 2500);
     }
 
+    const serviceTags = (p.serviceOpportunities || [])
+      .slice(0, 3)
+      .map((op) =>
+        op.serviceName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 28)
+      )
+      .filter(Boolean);
+
     eligibleForCsvClassifier.push({
       prospect: p,
       row: {
@@ -3847,7 +4454,7 @@ export async function importApprovedResearchProspects(
         source: 'ai_research',
         status: 'New',
         notes: noteParts.join('\n').slice(0, 3900),
-        tags: ['ai-research', sourceTag].filter(Boolean).join(';'),
+        tags: Array.from(new Set(['ai-research', sourceTag, ...serviceTags].filter(Boolean))).join(';'),
         subject: p.draftEmail?.subject || '',
         bodyText: p.draftEmail?.text || '',
         bodyHtml: p.draftEmail?.html || '',
@@ -4055,6 +4662,11 @@ export function serializeResearchJob(job: LeadResearchJobDocument) {
     id: String(job._id),
     query: {
       ...job.query,
+      locations: job.query.locations || (job.query.location ? [job.query.location] : []),
+      isGlobal: Boolean(job.query.isGlobal),
+      selectedServiceIds: job.query.selectedServiceIds || [],
+      targetOrgTypes: job.query.targetOrgTypes || [],
+      opportunitySignals: job.query.opportunitySignals || [],
       enrichmentMode: job.query.enrichmentMode || 'deterministic',
       category: job.query.category || 'businesses',
     },
@@ -4065,6 +4677,19 @@ export function serializeResearchJob(job: LeadResearchJobDocument) {
       discoveredCount: job.progress?.discoveredCount ?? prospects.length,
       companiesDiscoveredCount:
         job.progress?.companiesDiscoveredCount ?? uniqueCompanyDomains.size,
+      organizationsIdentified:
+        job.progress?.organizationsIdentified ?? uniqueCompanyDomains.size,
+      organizationsRejected: job.progress?.organizationsRejected ?? 0,
+      organizationsNeedsReview:
+        job.progress?.organizationsNeedsReview ??
+        prospects.filter((p) => p.qualificationStatus === 'needs_review').length,
+      qualifiedOrganizationsCount:
+        job.progress?.qualifiedOrganizationsCount ??
+        prospects.filter((p) => p.qualificationStatus === 'qualified').length,
+      serviceOpportunitiesCount:
+        job.progress?.serviceOpportunitiesCount ??
+        prospects.reduce((sum, p) => sum + (p.serviceOpportunities?.length || 0), 0),
+      publicContactsCount: job.progress?.publicContactsCount ?? 0,
       decisionMakersFoundCount:
         job.progress?.decisionMakersFoundCount ??
         prospects.filter((p) => Boolean(p.fullName && p.fullName.trim())).length,
@@ -4089,6 +4714,11 @@ export function serializeResearchJob(job: LeadResearchJobDocument) {
       location: p.location,
       website: p.website,
       businessSummary: p.businessSummary,
+      organizationTypes: p.organizationTypes || [],
+      qualificationStatus: p.qualificationStatus || 'qualified',
+      rejectionReason: p.rejectionReason || '',
+      serviceOpportunities: p.serviceOpportunities || [],
+      decisionMakers: p.decisionMakers || [],
       fullName: p.fullName,
       firstName: p.firstName,
       lastName: p.lastName,

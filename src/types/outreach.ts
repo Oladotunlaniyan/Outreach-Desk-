@@ -1019,6 +1019,97 @@ export interface ProspectEmailVerification {
   note: string;
 }
 
+export type QualificationStatus = 'qualified' | 'needs_review' | 'rejected';
+
+export interface ResearchServiceSignalDefinition {
+  id: string;
+  label: string;
+  description: string;
+  patterns: string[];
+  weight: number;
+}
+
+export interface ResearchServiceCategoryMeta {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  defaultOrgTypes: string[];
+  defaultRoles: string[];
+}
+
+export interface ResearchServiceDefinitionItem {
+  id: string;
+  name: string;
+  categoryId: string;
+  categoryName: string;
+  description: string;
+  deliverables: string[];
+  idealCustomerProfile: string;
+  targetOrgTypes: string[];
+  relevantIndustries: string[];
+  decisionMakerRoles: string[];
+  opportunitySignals: ResearchServiceSignalDefinition[];
+  exclusionCriteria: string[];
+  portfolioProofPoints?: string[];
+  isCustom?: boolean;
+}
+
+export interface ResearchOrganizationTypeOption {
+  id: string;
+  label: string;
+}
+
+export interface ResearchServicesCatalogResponse {
+  categories: ResearchServiceCategoryMeta[];
+  services: ResearchServiceDefinitionItem[];
+  organizationTypes: ResearchOrganizationTypeOption[];
+  portfolioSummary: {
+    ownerName: string;
+    portfolioUrl: string;
+    positioning: string;
+    proofPoints: string[];
+  };
+}
+
+export interface ProspectOpportunitySignalItem {
+  signalId: string;
+  label: string;
+  evidenceSnippet: string;
+  sourceUrl: string;
+  matchedTerms: string[];
+}
+
+export interface ProspectServiceOpportunityItem {
+  serviceId: string;
+  serviceName: string;
+  categoryId: string;
+  categoryName: string;
+  qualificationStatus: QualificationStatus;
+  fitScore: number;
+  commercialScore: number;
+  evidenceConfidenceScore: number;
+  fitReason: string;
+  explanation: string;
+  opportunitySignals: ProspectOpportunitySignalItem[];
+  matchedRoles: string[];
+  priority: 'high' | 'medium' | 'low';
+}
+
+export interface ProspectDecisionMakerItem {
+  fullName: string;
+  firstName: string;
+  lastName: string;
+  role: string;
+  email: string;
+  emailConfidence: EmailConfidenceLevel;
+  phone?: string;
+  linkedinUrl: string;
+  sourceUrl: string;
+  extractionMethod: string;
+  matchedServiceIds?: string[];
+}
+
 export interface ResearchProspectItem {
   id: string;
   company: string;
@@ -1027,6 +1118,11 @@ export interface ResearchProspectItem {
   location: string;
   website: string;
   businessSummary: string;
+  organizationTypes?: string[];
+  qualificationStatus?: QualificationStatus;
+  rejectionReason?: string;
+  serviceOpportunities?: ProspectServiceOpportunityItem[];
+  decisionMakers?: ProspectDecisionMakerItem[];
   fullName: string;
   firstName: string;
   lastName: string;
@@ -1083,6 +1179,11 @@ export interface ResearchJobItem {
   query: {
     industry: string;
     location: string;
+    locations?: string[];
+    isGlobal?: boolean;
+    selectedServiceIds?: string[];
+    targetOrgTypes?: string[];
+    opportunitySignals?: string[];
     targetRoles: string[];
     desiredCount: number;
     notes: string;
@@ -1095,6 +1196,12 @@ export interface ResearchJobItem {
     totalTarget: number;
     discoveredCount: number;
     companiesDiscoveredCount: number;
+    organizationsIdentified?: number;
+    organizationsRejected?: number;
+    organizationsNeedsReview?: number;
+    qualifiedOrganizationsCount?: number;
+    serviceOpportunitiesCount?: number;
+    publicContactsCount?: number;
     decisionMakersFoundCount: number;
     verifiedEmailCount: number;
     importedCount: number;
@@ -1156,5 +1263,6 @@ export interface ResearchImportResponse {
   campaign?: CampaignItem;
   campaignWarning?: string;
 }
+
 
 

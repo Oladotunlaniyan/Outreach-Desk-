@@ -1,8 +1,9 @@
+import crypto from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import mongoose from 'mongoose';
 import { getDatabaseStatus } from '../config/db.ts';
 import { requireAuth } from '../middleware/auth.ts';
-import { LeadResearchJob } from '../models/index.ts';
+import { CustomResearchService, LeadResearchJob } from '../models/index.ts';
 import { textToBasicEmailHtml } from '../utils/htmlSanitizer.ts';
 import {
   annotateProspectDuplicates,
@@ -16,10 +17,33 @@ import {
   triggerResearchJobWorker,
   updateProspectSchema,
 } from '../utils/leadResearcher.ts';
+import {
+  buildCatalogResponse,
+  createCustomServiceSchema,
+  customDocToServiceDefinition,
+} from '../utils/research/serviceCatalogue.ts';
 
 export const researchRouter = Router();
 
 researchRouter.use(requireAuth);
+
+researchRouter.get('/services', async (_req, res) => {
+  try {
+    let customServices = [] as ReturnType<typeof customDocToServiceDefinition>[];
+    if (getDatabaseStatus().connected) {
+      const docs = await CustomResearchService.find({}).sort({ createdAt: -1 }).lean();
+      customServices = docs.map((doc) => customDocToServiceDefinition(doc));
+    }
+    res.json(buildCatalogResponse(customServices));
+  } catch (err) {
+    console.error('[Outreach Desk] Failed to load service catalogue:', err);
+    res.status(500).json({
+      error: 'Failed to load service catalogue.',
+      code: 'SERVICES_LOAD_FAILED',
+    });
+  }
+});
+
 researchRouter.use((_req: Request, res: Response, next: NextFunction) => {
   const db = getDatabaseStatus();
   if (!db.connected) {
@@ -30,6 +54,104 @@ researchRouter.use((_req: Request, res: Response, next: NextFunction) => {
     return;
   }
   next();
+});
+
+researchRouter.post('/services', async (req, res) => {
+  const parsed = createCustomServiceSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid custom service payload.',
+      code: 'VALIDATION_ERROR',
+    });
+    return;
+  }
+
+  try {
+    const data = parsed.data;
+    const slugBase = data.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    const serviceId =
+      data.serviceId?.trim() ||
+      `custom-${slugBase || 'service'}-${crypto.randomUUID().slice(0, 6)}`;
+
+    const created = await CustomResearchService.create({
+      serviceId,
+      name: data.name,
+      categoryId: data.categoryId || 'custom_services',
+      categoryName: data.categoryName || 'Custom Services',
+      description: data.description,
+      deliverables: data.deliverables,
+      idealCustomerProfile: data.idealCustomerProfile,
+      targetOrgTypes: data.targetOrgTypes,
+      relevantIndustries: data.relevantIndustries,
+      decisionMakerRoles: data.decisionMakerRoles,
+      opportunitySignals: data.opportunitySignals,
+      exclusionCriteria: data.exclusionCriteria,
+      queryTemplates: data.queryTemplates,
+    });
+
+    res.status(201).json({
+      service: customDocToServiceDefinition(created),
+    });
+  } catch (err) {
+    console.error('[Outreach Desk] Failed to create custom service:', err);
+    res.status(500).json({
+      error: 'Failed to create custom service.',
+      code: 'CUSTOM_SERVICE_CREATE_FAILED',
+    });
+  }
+});
+
+researchRouter.patch('/services/:serviceId', async (req, res) => {
+  const { serviceId } = req.params;
+  const parsed = createCustomServiceSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid custom service update.',
+      code: 'VALIDATION_ERROR',
+    });
+    return;
+  }
+
+  try {
+    const updated = await CustomResearchService.findOneAndUpdate(
+      { serviceId },
+      { $set: parsed.data },
+      { new: true }
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Custom service not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    res.json({ service: customDocToServiceDefinition(updated) });
+  } catch (err) {
+    console.error('[Outreach Desk] Failed to update custom service:', err);
+    res.status(500).json({
+      error: 'Failed to update custom service.',
+      code: 'CUSTOM_SERVICE_UPDATE_FAILED',
+    });
+  }
+});
+
+researchRouter.delete('/services/:serviceId', async (req, res) => {
+  const { serviceId } = req.params;
+  try {
+    const deleted = await CustomResearchService.findOneAndDelete({ serviceId }).lean();
+    if (!deleted) {
+      res.status(404).json({ error: 'Custom service not found.', code: 'NOT_FOUND' });
+      return;
+    }
+    res.json({ ok: true, serviceId });
+  } catch (err) {
+    console.error('[Outreach Desk] Failed to delete custom service:', err);
+    res.status(500).json({
+      error: 'Failed to delete custom service.',
+      code: 'CUSTOM_SERVICE_DELETE_FAILED',
+    });
+  }
 });
 
 researchRouter.get('/jobs', async (_req, res) => {
@@ -370,6 +492,12 @@ researchRouter.patch('/jobs/:id/prospects/:prospectId', async (req, res) => {
     }
     if (updates.reviewStatus !== undefined && prospect.reviewStatus !== 'imported') {
       prospect.reviewStatus = updates.reviewStatus;
+    }
+    if (updates.qualificationStatus !== undefined) {
+      prospect.qualificationStatus = updates.qualificationStatus;
+      if (updates.qualificationStatus === 'qualified') {
+        prospect.rejectionReason = '';
+      }
     }
     if (updates.draftSubject !== undefined || updates.draftText !== undefined) {
       const nextSubject =

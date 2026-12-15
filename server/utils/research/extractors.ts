@@ -84,6 +84,7 @@ export interface ContactsExtractionResult {
 export interface IdentityCandidate {
   fullName: string;
   role: string;
+  email?: string;
   linkedinUrl: string;
   sourceUrl: string;
   extractionMethod: string;
@@ -663,27 +664,77 @@ const NON_PERSON_NAME_PHRASES = new Set([
 ]);
 
 const ROLE_KEYWORDS = [
+  'head of developer relations',
+  'developer relations lead',
+  'developer advocacy lead',
+  'developer experience lead',
+  'developer education lead',
+  'developer ecosystem manager',
+  'developer marketing lead',
+  'learning and development lead',
+  'product marketing director',
+  'technical content manager',
+  'university department head',
+  'chief executive officer',
+  'chief technology officer',
+  'chief operating officer',
+  'chief marketing officer',
+  'head of engineering',
+  'head of community',
+  'head of content',
+  'head of product',
+  'head of growth',
+  'head of events',
+  'head of devrel',
+  'vp of engineering',
+  'vp engineering',
+  'vp marketing',
+  'vice president',
+  'managing partner',
+  'managing principal',
+  'managing director',
+  'executive director',
+  'operations director',
+  'marketing director',
+  'programme director',
+  'program director',
+  'programme manager',
+  'program manager',
+  'product director',
+  'product manager',
+  'engineering manager',
+  'documentation lead',
+  'community manager',
+  'community lead',
+  'conference organizer',
+  'event director',
+  'hackathon lead',
+  'ecosystem lead',
+  'partnerships manager',
+  'partnership manager',
+  'partnerships lead',
+  'training manager',
+  'developer advocate',
+  'devrel lead',
+  'dx lead',
+  'technical writer',
+  'protocol lead',
+  'grants lead',
   'co-founder',
   'cofounder',
   'founder',
-  'chief executive officer',
   'ceo',
-  'president',
-  'owner',
-  'managing partner',
-  'managing principal',
-  'principal',
-  'partner',
-  'managing director',
-  'executive director',
-  'director',
-  'vice president',
-  'vp',
-  'head of',
   'cto',
   'cfo',
   'coo',
   'cmo',
+  'president',
+  'owner',
+  'principal',
+  'partner',
+  'director',
+  'manager',
+  'lead',
   'creator',
   'host',
   'producer',
@@ -919,14 +970,61 @@ export function extractIdentity(
     }
   }
 
+  const matchEmailForName = (fullName: string, explicitEmail = ''): string => {
+    if (explicitEmail && isUsefulPublicEmailAddress(explicitEmail)) {
+      return explicitEmail;
+    }
+    const tokens = fullName
+      .toLowerCase()
+      .replace(/[^a-z\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 3);
+    if (tokens.length === 0) return '';
+    // Match personal emails containing first or last name in local part, or whose contextSnippet names the person
+    const byLocal = contacts.emails.find((e) => {
+      if (e.contactType !== 'personal') return false;
+      const local = e.email.split('@')[0]?.toLowerCase() || '';
+      return tokens.some((tok) => local.includes(tok));
+    });
+    if (byLocal) return byLocal.email;
+    const bySnippet = contacts.emails.find((e) => {
+      const snip = (e.contextSnippet || '').toLowerCase();
+      return tokens.length >= 2 && tokens.every((tok) => snip.includes(tok));
+    });
+    return bySnippet?.email || '';
+  };
+
   candidates.sort((a, b) => b.score - a.score);
-  const best = candidates[0];
+
+  // Deduplicate by person name while merging role, LinkedIn, and matched published email
+  const dedupedByName = new Map<string, IdentityCandidate>();
+  for (const cand of candidates) {
+    const key = cand.fullName.toLowerCase().replace(/\s+/g, ' ').trim();
+    const structuredPerson = structuredData.persons.find(
+      (sp) => sp.fullName.toLowerCase().trim() === key
+    );
+    const matchedEmail = matchEmailForName(cand.fullName, structuredPerson?.email || '');
+    const existing = dedupedByName.get(key);
+    if (!existing) {
+      dedupedByName.set(key, {
+        ...cand,
+        ...(matchedEmail ? { email: matchedEmail } : {}),
+      });
+    } else {
+      if (!existing.role && cand.role) existing.role = cand.role;
+      if (!existing.linkedinUrl && cand.linkedinUrl) existing.linkedinUrl = cand.linkedinUrl;
+      if (!existing.email && matchedEmail) existing.email = matchedEmail;
+    }
+  }
+
+  const dedupedCandidates = Array.from(dedupedByName.values()).sort((a, b) => b.score - a.score);
+  const best = dedupedCandidates[0];
 
   const bestName = best
     ? createExtractedField(best.fullName, best.status, best.sourceUrl, best.extractionMethod, now)
     : createExtractedField<string>(null, 'not_found', null, null, now);
 
-  const bestWithRole = candidates.find((c) => c.role) || best;
+  const bestWithRole = dedupedCandidates.find((c) => c.role) || best;
   const bestRole =
     bestWithRole && bestWithRole.role
       ? createExtractedField(
@@ -962,7 +1060,7 @@ export function extractIdentity(
     bestName,
     bestRole,
     bestLinkedIn,
-    candidates: candidates.slice(0, 8),
+    candidates: dedupedCandidates.slice(0, 8),
   };
 }
 

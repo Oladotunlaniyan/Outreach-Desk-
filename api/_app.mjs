@@ -772,7 +772,7 @@ var init_LoginAttempt = __esm({
 
 // server/models/LeadResearchJob.ts
 import mongoose12, { Schema as Schema12 } from "mongoose";
-var RESEARCH_JOB_STATUSES, EMAIL_CONFIDENCE_LEVELS, PROSPECT_REVIEW_STATUSES, RESEARCH_ENRICHMENT_MODES, DISCOVERY_CATEGORIES, FIELD_EVIDENCE_STATUSES, REGISTRY_FIELD_STATUSES, EVIDENCE_CONFIDENCE_TIERS, ResearchChannelMetaSchema, ResearchCandidateSchema, FieldEvidenceEntrySchema, ResearchProspectSchema, LeadResearchJobSchema, LeadResearchJob;
+var RESEARCH_JOB_STATUSES, EMAIL_CONFIDENCE_LEVELS, PROSPECT_REVIEW_STATUSES, RESEARCH_ENRICHMENT_MODES, DISCOVERY_CATEGORIES, FIELD_EVIDENCE_STATUSES, REGISTRY_FIELD_STATUSES, EVIDENCE_CONFIDENCE_TIERS, QUALIFICATION_STATUSES, ResearchChannelMetaSchema, ResearchCandidateSchema, FieldEvidenceEntrySchema, ProspectOpportunitySignalSchema, ProspectServiceOpportunitySchema, ProspectDecisionMakerSchema, ResearchProspectSchema, LeadResearchJobSchema, LeadResearchJob;
 var init_LeadResearchJob = __esm({
   "server/models/LeadResearchJob.ts"() {
     RESEARCH_JOB_STATUSES = [
@@ -811,6 +811,7 @@ var init_LeadResearchJob = __esm({
       "not_found"
     ];
     EVIDENCE_CONFIDENCE_TIERS = ["high", "medium", "low", "none"];
+    QUALIFICATION_STATUSES = ["qualified", "needs_review", "rejected"];
     ResearchChannelMetaSchema = new Schema12(
       {
         platform: { type: String, default: "" },
@@ -859,6 +860,50 @@ var init_LeadResearchJob = __esm({
       },
       { _id: false }
     );
+    ProspectOpportunitySignalSchema = new Schema12(
+      {
+        signalId: { type: String, default: "" },
+        label: { type: String, default: "" },
+        evidenceSnippet: { type: String, default: "" },
+        sourceUrl: { type: String, default: "" },
+        matchedTerms: { type: [String], default: [] }
+      },
+      { _id: false }
+    );
+    ProspectServiceOpportunitySchema = new Schema12(
+      {
+        serviceId: { type: String, default: "" },
+        serviceName: { type: String, default: "" },
+        categoryId: { type: String, default: "" },
+        categoryName: { type: String, default: "" },
+        qualificationStatus: { type: String, enum: QUALIFICATION_STATUSES, default: "needs_review" },
+        fitScore: { type: Number, default: 0 },
+        commercialScore: { type: Number, default: 0 },
+        evidenceConfidenceScore: { type: Number, default: 0 },
+        fitReason: { type: String, default: "" },
+        explanation: { type: String, default: "" },
+        opportunitySignals: { type: [ProspectOpportunitySignalSchema], default: [] },
+        matchedRoles: { type: [String], default: [] },
+        priority: { type: String, enum: ["high", "medium", "low"], default: "medium" }
+      },
+      { _id: false }
+    );
+    ProspectDecisionMakerSchema = new Schema12(
+      {
+        fullName: { type: String, default: "" },
+        firstName: { type: String, default: "" },
+        lastName: { type: String, default: "" },
+        role: { type: String, default: "" },
+        email: { type: String, default: "" },
+        emailConfidence: { type: String, enum: EMAIL_CONFIDENCE_LEVELS, default: "not_found" },
+        phone: { type: String, default: "" },
+        linkedinUrl: { type: String, default: "" },
+        sourceUrl: { type: String, default: "" },
+        extractionMethod: { type: String, default: "" },
+        matchedServiceIds: { type: [String], default: [] }
+      },
+      { _id: false }
+    );
     ResearchProspectSchema = new Schema12(
       {
         company: { type: String, required: true, trim: true, maxlength: 160 },
@@ -867,6 +912,11 @@ var init_LeadResearchJob = __esm({
         location: { type: String, default: "", trim: true, maxlength: 160 },
         website: { type: String, default: "", trim: true, maxlength: 500 },
         businessSummary: { type: String, default: "", trim: true, maxlength: 1e3 },
+        organizationTypes: { type: [String], default: [] },
+        qualificationStatus: { type: String, enum: QUALIFICATION_STATUSES, default: "qualified" },
+        rejectionReason: { type: String, default: "", trim: true, maxlength: 400 },
+        serviceOpportunities: { type: [ProspectServiceOpportunitySchema], default: [] },
+        decisionMakers: { type: [ProspectDecisionMakerSchema], default: [] },
         fullName: { type: String, default: "", trim: true, maxlength: 160 },
         firstName: { type: String, default: "", trim: true, maxlength: 80 },
         lastName: { type: String, default: "", trim: true, maxlength: 80 },
@@ -980,6 +1030,12 @@ var init_LeadResearchJob = __esm({
         query: {
           industry: { type: String, required: true, trim: true, maxlength: 120 },
           location: { type: String, required: true, trim: true, maxlength: 120 },
+          locations: { type: [String], default: [] },
+          isGlobal: { type: Boolean, default: false },
+          selectedServiceIds: { type: [String], default: [] },
+          targetOrgTypes: { type: [String], default: [] },
+          opportunitySignals: { type: [String], default: [] },
+          customServices: { type: [Schema12.Types.Mixed], default: [] },
           targetRoles: { type: [String], default: [] },
           desiredCount: { type: Number, required: true, min: 1, max: 30 },
           notes: { type: String, default: "", trim: true, maxlength: 400 },
@@ -996,6 +1052,12 @@ var init_LeadResearchJob = __esm({
           totalTarget: { type: Number, default: 10, min: 1 },
           discoveredCount: { type: Number, default: 0, min: 0 },
           companiesDiscoveredCount: { type: Number, default: 0, min: 0 },
+          organizationsIdentified: { type: Number, default: 0, min: 0 },
+          organizationsRejected: { type: Number, default: 0, min: 0 },
+          organizationsNeedsReview: { type: Number, default: 0, min: 0 },
+          qualifiedOrganizationsCount: { type: Number, default: 0, min: 0 },
+          serviceOpportunitiesCount: { type: Number, default: 0, min: 0 },
+          publicContactsCount: { type: Number, default: 0, min: 0 },
           decisionMakersFoundCount: { type: Number, default: 0, min: 0 },
           verifiedEmailCount: { type: Number, default: 0, min: 0 },
           importedCount: { type: Number, default: 0, min: 0 },
@@ -1075,6 +1137,34 @@ var init_ResearchCache = __esm({
   }
 });
 
+// server/models/CustomResearchService.ts
+import mongoose14, { Schema as Schema14 } from "mongoose";
+var CustomResearchServiceSchema, CustomResearchService;
+var init_CustomResearchService = __esm({
+  "server/models/CustomResearchService.ts"() {
+    CustomResearchServiceSchema = new Schema14(
+      {
+        serviceId: { type: String, required: true, unique: true, trim: true, maxlength: 100 },
+        name: { type: String, required: true, trim: true, maxlength: 140 },
+        categoryId: { type: String, default: "custom", trim: true, maxlength: 80 },
+        categoryName: { type: String, default: "Custom Services", trim: true, maxlength: 100 },
+        description: { type: String, required: true, trim: true, maxlength: 800 },
+        deliverables: { type: [String], default: [] },
+        idealCustomerProfile: { type: String, default: "", trim: true, maxlength: 600 },
+        targetOrgTypes: { type: [String], default: [] },
+        relevantIndustries: { type: [String], default: [] },
+        decisionMakerRoles: { type: [String], default: [] },
+        opportunitySignals: { type: [String], default: [] },
+        exclusionCriteria: { type: [String], default: [] },
+        queryTemplates: { type: [String], default: [] }
+      },
+      { timestamps: true }
+    );
+    CustomResearchServiceSchema.index({ createdAt: -1 });
+    CustomResearchService = mongoose14.models.CustomResearchService || mongoose14.model("CustomResearchService", CustomResearchServiceSchema);
+  }
+});
+
 // server/models/index.ts
 var init_models = __esm({
   "server/models/index.ts"() {
@@ -1091,6 +1181,7 @@ var init_models = __esm({
     init_LoginAttempt();
     init_LeadResearchJob();
     init_ResearchCache();
+    init_CustomResearchService();
   }
 });
 
@@ -1219,7 +1310,7 @@ var init_leadIntegrity = __esm({
 import express from "express";
 
 // server/config/db.ts
-import mongoose14 from "mongoose";
+import mongoose15 from "mongoose";
 
 // server/config/env.ts
 import crypto from "node:crypto";
@@ -1459,7 +1550,7 @@ function mapReadyState(readyState, configured) {
 function getDatabaseStatus() {
   const { mongodbUri } = getEnvConfig();
   const configured = Boolean(mongodbUri);
-  const state = mapReadyState(mongoose14.connection.readyState, configured);
+  const state = mapReadyState(mongoose15.connection.readyState, configured);
   return {
     configured,
     connected: state === "connected",
@@ -1474,7 +1565,7 @@ async function connectDatabase() {
     console.warn("[Outreach Desk] MONGODB_URI is not set. Database features are disabled until configured.");
     return false;
   }
-  if (mongoose14.connection.readyState === 1) {
+  if (mongoose15.connection.readyState === 1) {
     lastDbError = null;
     return true;
   }
@@ -1483,18 +1574,18 @@ async function connectDatabase() {
   }
   if (!listenersAttached) {
     listenersAttached = true;
-    mongoose14.connection.on("connected", () => {
+    mongoose15.connection.on("connected", () => {
       lastDbError = null;
       console.log("[Outreach Desk] Connected to MongoDB Atlas.");
     });
-    mongoose14.connection.on("error", (err) => {
+    mongoose15.connection.on("error", (err) => {
       const formatted = formatMongoError(err);
       lastDbError = formatted;
       if (!isConnectingAttempt) {
         console.warn("[Outreach Desk] MongoDB connection warning:", formatted);
       }
     });
-    mongoose14.connection.on("disconnected", () => {
+    mongoose15.connection.on("disconnected", () => {
       if (!isConnectingAttempt) {
         console.warn("[Outreach Desk] MongoDB disconnected.");
       }
@@ -1503,11 +1594,11 @@ async function connectDatabase() {
   inFlightConnect = (async () => {
     isConnectingAttempt = true;
     try {
-      if (mongoose14.connection.readyState !== 0) {
-        await mongoose14.disconnect().catch(() => {
+      if (mongoose15.connection.readyState !== 0) {
+        await mongoose15.disconnect().catch(() => {
         });
       }
-      await mongoose14.connect(mongodbUri, {
+      await mongoose15.connect(mongodbUri, {
         serverSelectionTimeoutMS: 1e4,
         connectTimeoutMS: 1e4,
         socketTimeoutMS: 45e3,
@@ -2353,7 +2444,7 @@ async function getAiStatus(options) {
 }
 
 // server/utils/emailGenerator.ts
-import mongoose15 from "mongoose";
+import mongoose16 from "mongoose";
 import { z as z2 } from "zod";
 init_models();
 
@@ -2588,7 +2679,7 @@ var generateEmailRequestSchema = z2.object({
   useSenderProfile: z2.boolean().optional().default(true),
   includeWritingSamples: z2.boolean().optional().default(true)
 }).superRefine((data, ctx) => {
-  if (data.leadId && !mongoose15.isValidObjectId(data.leadId)) {
+  if (data.leadId && !mongoose16.isValidObjectId(data.leadId)) {
     ctx.addIssue({
       code: "custom",
       message: "Invalid lead ID.",
@@ -2615,7 +2706,7 @@ var rewriteEmailRequestSchema = z2.object({
   useSenderProfile: z2.boolean().optional().default(true),
   includeWritingSamples: z2.boolean().optional().default(true)
 }).superRefine((data, ctx) => {
-  if (data.leadId && !mongoose15.isValidObjectId(data.leadId)) {
+  if (data.leadId && !mongoose16.isValidObjectId(data.leadId)) {
     ctx.addIssue({
       code: "custom",
       message: "Invalid lead ID.",
@@ -2642,7 +2733,7 @@ var subjectLinesRequestSchema = z2.object({
   useSenderProfile: z2.boolean().optional().default(true),
   includeWritingSamples: z2.boolean().optional().default(true)
 }).superRefine((data, ctx) => {
-  if (data.leadId && !mongoose15.isValidObjectId(data.leadId)) {
+  if (data.leadId && !mongoose16.isValidObjectId(data.leadId)) {
     ctx.addIssue({ code: "custom", message: "Invalid lead ID.", path: ["leadId"] });
   }
   const plain = data.text.trim() || stripHtmlTags(data.html).trim();
@@ -2666,7 +2757,7 @@ var ctaSuggestionsRequestSchema = z2.object({
   useSenderProfile: z2.boolean().optional().default(true),
   includeWritingSamples: z2.boolean().optional().default(true)
 }).superRefine((data, ctx) => {
-  if (data.leadId && !mongoose15.isValidObjectId(data.leadId)) {
+  if (data.leadId && !mongoose16.isValidObjectId(data.leadId)) {
     ctx.addIssue({ code: "custom", message: "Invalid lead ID.", path: ["leadId"] });
   }
   const plain = data.text.trim() || stripHtmlTags(data.html).trim();
@@ -4039,11 +4130,11 @@ init_models();
 
 // server/utils/bounceProcessor.ts
 init_models();
-import mongoose18 from "mongoose";
+import mongoose19 from "mongoose";
 
 // server/utils/campaignValidation.ts
 init_models();
-import mongoose16 from "mongoose";
+import mongoose17 from "mongoose";
 import { z as z4 } from "zod";
 var HEADER_INJECTION_REGEX2 = /[\r\n\0]/;
 var campaignSendConfigSchema = z4.object({
@@ -4220,7 +4311,7 @@ function serializeCampaignRecipient(recipient) {
 }
 async function aggregateCampaignRecipientCounts(campaignIds) {
   const result = /* @__PURE__ */ new Map();
-  const validObjectIds = campaignIds.filter((id) => mongoose16.isValidObjectId(id)).map((id) => new mongoose16.Types.ObjectId(id));
+  const validObjectIds = campaignIds.filter((id) => mongoose17.isValidObjectId(id)).map((id) => new mongoose17.Types.ObjectId(id));
   for (const id of campaignIds) {
     result.set(id, createEmptyRecipientCounts());
   }
@@ -4266,7 +4357,7 @@ async function recomputeCampaignStats(campaignId) {
 
 // server/utils/suppression.ts
 import crypto3 from "node:crypto";
-import mongoose17 from "mongoose";
+import mongoose18 from "mongoose";
 init_models();
 function hashUnsubscribeToken(rawToken) {
   return crypto3.createHash("sha256").update(rawToken).digest("hex");
@@ -4296,9 +4387,9 @@ async function createUnsubscribeToken(params) {
   const doc = await UnsubscribeToken.create({
     tokenHash,
     email: normalizedEmail,
-    ...params.leadId && mongoose17.isValidObjectId(String(params.leadId)) ? { leadId: params.leadId } : {},
-    ...params.campaignId && mongoose17.isValidObjectId(String(params.campaignId)) ? { campaignId: params.campaignId } : {},
-    ...params.emailMessageId && mongoose17.isValidObjectId(String(params.emailMessageId)) ? { emailMessageId: params.emailMessageId } : {}
+    ...params.leadId && mongoose18.isValidObjectId(String(params.leadId)) ? { leadId: params.leadId } : {},
+    ...params.campaignId && mongoose18.isValidObjectId(String(params.campaignId)) ? { campaignId: params.campaignId } : {},
+    ...params.emailMessageId && mongoose18.isValidObjectId(String(params.emailMessageId)) ? { emailMessageId: params.emailMessageId } : {}
   });
   const baseUrl = resolvePublicAppBaseUrl(params.baseUrl);
   const unsubscribeUrl = baseUrl ? `${baseUrl}/api/unsubscribe/${rawToken}` : `/api/unsubscribe/${rawToken}`;
@@ -4360,9 +4451,9 @@ async function suppressEmail(params) {
         source: params.source,
         detail: detailText,
         suppressedAt: now,
-        ...params.leadId && mongoose17.isValidObjectId(String(params.leadId)) ? { leadId: params.leadId } : {},
-        ...params.campaignId && mongoose17.isValidObjectId(String(params.campaignId)) ? { campaignId: params.campaignId } : {},
-        ...params.emailMessageId && mongoose17.isValidObjectId(String(params.emailMessageId)) ? { emailMessageId: params.emailMessageId } : {}
+        ...params.leadId && mongoose18.isValidObjectId(String(params.leadId)) ? { leadId: params.leadId } : {},
+        ...params.campaignId && mongoose18.isValidObjectId(String(params.campaignId)) ? { campaignId: params.campaignId } : {},
+        ...params.emailMessageId && mongoose18.isValidObjectId(String(params.emailMessageId)) ? { emailMessageId: params.emailMessageId } : {}
       },
       $setOnInsert: {
         email: normalizedEmail
@@ -4565,7 +4656,7 @@ async function processHardBounce(params) {
   let resolvedEmailMessageId = params.emailMessageId ? String(params.emailMessageId) : null;
   let resolvedCampaignId = params.campaignId ? String(params.campaignId) : void 0;
   let resolvedRecipientId = params.campaignRecipientId ? String(params.campaignRecipientId) : void 0;
-  if (resolvedEmailMessageId && mongoose18.isValidObjectId(resolvedEmailMessageId)) {
+  if (resolvedEmailMessageId && mongoose19.isValidObjectId(resolvedEmailMessageId)) {
     const msg = await EmailMessage.findByIdAndUpdate(
       resolvedEmailMessageId,
       {
@@ -4631,7 +4722,7 @@ async function processHardBounce(params) {
       }
     }
   }
-  if (resolvedRecipientId && mongoose18.isValidObjectId(resolvedRecipientId)) {
+  if (resolvedRecipientId && mongoose19.isValidObjectId(resolvedRecipientId)) {
     const rec = await CampaignRecipient.findByIdAndUpdate(
       resolvedRecipientId,
       {
@@ -4803,7 +4894,7 @@ bouncesRouter.post("/process", async (req, res) => {
 
 // server/routes/campaigns.ts
 import { Router as Router4 } from "express";
-import mongoose19 from "mongoose";
+import mongoose20 from "mongoose";
 init_models();
 
 // server/utils/leadValidation.ts
@@ -5225,7 +5316,7 @@ campaignsRouter.use((_req, res, next) => {
 async function resolveCandidateRecipients(params) {
   const byEmail = /* @__PURE__ */ new Map();
   const validLeadIds = (params.leadIds || []).filter(
-    (id) => mongoose19.isValidObjectId(id)
+    (id) => mongoose20.isValidObjectId(id)
   );
   if (validLeadIds.length > 0) {
     const leads = await Lead.find({ _id: { $in: validLeadIds } }).lean();
@@ -5277,7 +5368,7 @@ async function resolveCandidateRecipients(params) {
           customFields[k] = String(v ?? "");
         }
       }
-      const resolvedLeadId = r.leadId && mongoose19.isValidObjectId(r.leadId) ? new mongoose19.Types.ObjectId(r.leadId) : matched?._id;
+      const resolvedLeadId = r.leadId && mongoose20.isValidObjectId(r.leadId) ? new mongoose20.Types.ObjectId(r.leadId) : matched?._id;
       byEmail.set(email, {
         ...resolvedLeadId ? { leadId: resolvedLeadId } : {},
         email,
@@ -5411,7 +5502,7 @@ campaignsRouter.get("/", async (req, res) => {
     const campaignIds = campaigns.map((c) => String(c._id));
     const mailboxIds = Array.from(
       new Set(
-        campaigns.map((c) => c.mailboxId).filter((id) => mongoose19.isValidObjectId(id))
+        campaigns.map((c) => c.mailboxId).filter((id) => mongoose20.isValidObjectId(id))
       )
     );
     const [countsMap, mailboxes] = await Promise.all([
@@ -5455,7 +5546,7 @@ campaignsRouter.post("/", async (req, res) => {
     return;
   }
   const data = parsed.data;
-  if (!mongoose19.isValidObjectId(data.mailboxId)) {
+  if (!mongoose20.isValidObjectId(data.mailboxId)) {
     res.status(400).json({ error: "Invalid mailbox ID.", code: "INVALID_MAILBOX_ID" });
     return;
   }
@@ -5520,7 +5611,7 @@ campaignsRouter.post("/", async (req, res) => {
 });
 campaignsRouter.get("/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose19.isValidObjectId(id)) {
+  if (!mongoose20.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid campaign ID.", code: "INVALID_ID" });
     return;
   }
@@ -5546,7 +5637,7 @@ campaignsRouter.get("/:id", async (req, res) => {
     }
     const [countsMap, mailbox, totalFiltered, recipients] = await Promise.all([
       aggregateCampaignRecipientCounts([id]),
-      mongoose19.isValidObjectId(campaign.mailboxId) ? Mailbox.findById(campaign.mailboxId).select("name senderEmail dailyLimit enabled archived verificationStatus").lean() : Promise.resolve(null),
+      mongoose20.isValidObjectId(campaign.mailboxId) ? Mailbox.findById(campaign.mailboxId).select("name senderEmail dailyLimit enabled archived verificationStatus").lean() : Promise.resolve(null),
       CampaignRecipient.countDocuments(recipientFilter),
       CampaignRecipient.find(recipientFilter).sort({ createdAt: 1 }).skip((page - 1) * limit).limit(limit).lean()
     ]);
@@ -5578,7 +5669,7 @@ campaignsRouter.get("/:id", async (req, res) => {
 });
 campaignsRouter.patch("/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose19.isValidObjectId(id)) {
+  if (!mongoose20.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid campaign ID.", code: "INVALID_ID" });
     return;
   }
@@ -5612,7 +5703,7 @@ campaignsRouter.patch("/:id", async (req, res) => {
       return;
     }
     if (updates.mailboxId !== void 0) {
-      if (!mongoose19.isValidObjectId(updates.mailboxId)) {
+      if (!mongoose20.isValidObjectId(updates.mailboxId)) {
         res.status(400).json({ error: "Invalid mailbox ID.", code: "INVALID_MAILBOX_ID" });
         return;
       }
@@ -5662,7 +5753,7 @@ campaignsRouter.patch("/:id", async (req, res) => {
     }
     const [countsMap, mailbox] = await Promise.all([
       aggregateCampaignRecipientCounts([id]),
-      mongoose19.isValidObjectId(existing.mailboxId) ? Mailbox.findById(existing.mailboxId).select("name senderEmail verificationStatus enabled archived").lean() : Promise.resolve(null)
+      mongoose20.isValidObjectId(existing.mailboxId) ? Mailbox.findById(existing.mailboxId).select("name senderEmail verificationStatus enabled archived").lean() : Promise.resolve(null)
     ]);
     res.json({
       campaign: serializeCampaign(existing, {
@@ -5683,7 +5774,7 @@ campaignsRouter.patch("/:id", async (req, res) => {
 });
 campaignsRouter.delete("/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose19.isValidObjectId(id)) {
+  if (!mongoose20.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid campaign ID.", code: "INVALID_ID" });
     return;
   }
@@ -5715,7 +5806,7 @@ campaignsRouter.delete("/:id", async (req, res) => {
 });
 campaignsRouter.post("/:id/recipients", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose19.isValidObjectId(id)) {
+  if (!mongoose20.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid campaign ID.", code: "INVALID_ID" });
     return;
   }
@@ -5768,7 +5859,7 @@ campaignsRouter.post("/:id/recipients", async (req, res) => {
 });
 campaignsRouter.delete("/:id/recipients/:recipientId", async (req, res) => {
   const { id, recipientId } = req.params;
-  if (!mongoose19.isValidObjectId(id) || !mongoose19.isValidObjectId(recipientId)) {
+  if (!mongoose20.isValidObjectId(id) || !mongoose20.isValidObjectId(recipientId)) {
     res.status(400).json({ error: "Invalid campaign or recipient ID.", code: "INVALID_ID" });
     return;
   }
@@ -5801,7 +5892,7 @@ campaignsRouter.delete("/:id/recipients/:recipientId", async (req, res) => {
 });
 campaignsRouter.post("/:id/launch", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose19.isValidObjectId(id)) {
+  if (!mongoose20.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid campaign ID.", code: "INVALID_ID" });
     return;
   }
@@ -5826,7 +5917,7 @@ campaignsRouter.post("/:id/launch", async (req, res) => {
       });
       return;
     }
-    if (!mongoose19.isValidObjectId(campaign.mailboxId)) {
+    if (!mongoose20.isValidObjectId(campaign.mailboxId)) {
       res.status(400).json({ error: "Campaign mailbox is invalid.", code: "INVALID_MAILBOX_ID" });
       return;
     }
@@ -5971,7 +6062,7 @@ campaignsRouter.post("/:id/launch", async (req, res) => {
 });
 campaignsRouter.post("/:id/pause", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose19.isValidObjectId(id)) {
+  if (!mongoose20.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid campaign ID.", code: "INVALID_ID" });
     return;
   }
@@ -6007,7 +6098,7 @@ campaignsRouter.post("/:id/pause", async (req, res) => {
 });
 campaignsRouter.post("/:id/resume", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose19.isValidObjectId(id)) {
+  if (!mongoose20.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid campaign ID.", code: "INVALID_ID" });
     return;
   }
@@ -6077,7 +6168,7 @@ campaignsRouter.post("/:id/resume", async (req, res) => {
 });
 campaignsRouter.post("/:id/cancel", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose19.isValidObjectId(id)) {
+  if (!mongoose20.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid campaign ID.", code: "INVALID_ID" });
     return;
   }
@@ -6115,7 +6206,7 @@ campaignsRouter.post("/:id/cancel", async (req, res) => {
 });
 campaignsRouter.post("/:id/retry-failed", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose19.isValidObjectId(id)) {
+  if (!mongoose20.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid campaign ID.", code: "INVALID_ID" });
     return;
   }
@@ -6441,13 +6532,13 @@ dashboardRouter.get("/overview", async (_req, res) => {
 
 // server/routes/emails.ts
 import { Router as Router6 } from "express";
-import mongoose22 from "mongoose";
+import mongoose23 from "mongoose";
 import { z as z7 } from "zod";
 init_models();
 
 // server/utils/emailSender.ts
 init_models();
-import mongoose21 from "mongoose";
+import mongoose22 from "mongoose";
 import nodemailer2 from "nodemailer";
 
 // server/utils/mailboxCrypto.ts
@@ -7001,7 +7092,7 @@ async function verifyMailboxSmtpConnection(input, deps = {}) {
 // server/utils/emailThreading.ts
 init_models();
 import crypto6 from "node:crypto";
-import mongoose20 from "mongoose";
+import mongoose21 from "mongoose";
 function generateSmtpMessageId(senderEmail) {
   const domainPart = senderEmail.split("@")[1]?.trim().toLowerCase() || "outreachdesk.local";
   const safeDomain = domainPart.replace(/[^a-z0-9.-]/g, "") || "outreachdesk.local";
@@ -7037,8 +7128,8 @@ async function resolveReplyThreadContext(params) {
   }
   if (params.threadWithPrevious) {
     const matchCriteria = [{ toEmail: normalizedEmail }];
-    if (params.leadId && mongoose20.isValidObjectId(String(params.leadId))) {
-      matchCriteria.unshift({ leadId: new mongoose20.Types.ObjectId(String(params.leadId)) });
+    if (params.leadId && mongoose21.isValidObjectId(String(params.leadId))) {
+      matchCriteria.unshift({ leadId: new mongoose21.Types.ObjectId(String(params.leadId)) });
     }
     const previous = await EmailMessage.findOne({
       $or: matchCriteria,
@@ -7158,7 +7249,7 @@ function classifySendFailure(err) {
   };
 }
 async function sendEmailViaMailbox(input, deps = {}) {
-  if (!mongoose21.isValidObjectId(input.mailboxId)) {
+  if (!mongoose22.isValidObjectId(input.mailboxId)) {
     return {
       ok: false,
       httpStatus: 400,
@@ -7319,7 +7410,7 @@ async function sendEmailViaMailbox(input, deps = {}) {
       quota: reservation.quota
     };
   }
-  const matchingLead = input.leadId && mongoose21.isValidObjectId(input.leadId) ? await Lead.findById(input.leadId).select("_id status email").lean() : await Lead.findOne({ email: normalizedTo }).select("_id status email").lean();
+  const matchingLead = input.leadId && mongoose22.isValidObjectId(input.leadId) ? await Lead.findById(input.leadId).select("_id status email").lean() : await Lead.findOne({ email: normalizedTo }).select("_id status email").lean();
   const hasHtml = stripHtmlTags(input.html).length > 0;
   const derivedText = input.text.trim() ? input.text.trim() : stripHtmlTags(input.html);
   const hasText = derivedText.length > 0;
@@ -7335,7 +7426,7 @@ async function sendEmailViaMailbox(input, deps = {}) {
     explicitInReplyTo: input.inReplyTo,
     threadWithPrevious: Boolean(input.threadWithPrevious)
   });
-  const emailDocId = new mongoose21.Types.ObjectId();
+  const emailDocId = new mongoose22.Types.ObjectId();
   let unsubscribeTokenId;
   let extraHeaders = buildThreadHeaders({
     messageId: smtpMessageId,
@@ -7370,8 +7461,8 @@ async function sendEmailViaMailbox(input, deps = {}) {
     emailDoc = await EmailMessage.create({
       _id: emailDocId,
       ...matchingLead ? { leadId: matchingLead._id } : {},
-      ...input.campaignId && mongoose21.isValidObjectId(input.campaignId) ? { campaignId: input.campaignId } : {},
-      ...input.campaignRecipientId && mongoose21.isValidObjectId(input.campaignRecipientId) ? { campaignRecipientId: input.campaignRecipientId } : {},
+      ...input.campaignId && mongoose22.isValidObjectId(input.campaignId) ? { campaignId: input.campaignId } : {},
+      ...input.campaignRecipientId && mongoose22.isValidObjectId(input.campaignRecipientId) ? { campaignRecipientId: input.campaignRecipientId } : {},
       mailboxId: mailboxIdStr,
       mailboxName: mailbox.name,
       direction: "outbound",
@@ -7773,7 +7864,7 @@ emailsRouter.get("/", async (req, res) => {
 });
 emailsRouter.get("/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose22.isValidObjectId(id)) {
+  if (!mongoose23.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid email record ID.", code: "INVALID_ID" });
     return;
   }
@@ -7784,7 +7875,7 @@ emailsRouter.get("/:id", async (req, res) => {
       return;
     }
     const mailboxNameLookup = /* @__PURE__ */ new Map();
-    if (!doc.mailboxName && mongoose22.isValidObjectId(doc.mailboxId)) {
+    if (!doc.mailboxName && mongoose23.isValidObjectId(doc.mailboxId)) {
       const mb = await Mailbox.findById(doc.mailboxId).select("name").lean();
       if (mb?.name) {
         mailboxNameLookup.set(String(mb._id), mb.name);
@@ -7818,20 +7909,20 @@ healthRouter.get("/", (_req, res) => {
 
 // server/routes/leads.ts
 import { Router as Router9 } from "express";
-import mongoose25 from "mongoose";
+import mongoose26 from "mongoose";
 import { z as z9 } from "zod";
 init_models();
 init_leadIntegrity();
 
 // server/routes/leadsImport.ts
 import { Router as Router8 } from "express";
-import mongoose24 from "mongoose";
+import mongoose25 from "mongoose";
 import { z as z8 } from "zod";
 init_models();
 
 // server/utils/campaignWorker.ts
 import crypto7 from "node:crypto";
-import mongoose23 from "mongoose";
+import mongoose24 from "mongoose";
 init_models();
 var WORKER_LEASE_MS = 6e4;
 var RECIPIENT_LEASE_MS = 6e4;
@@ -7918,7 +8009,7 @@ async function processCampaignBatch(campaignId, deps = {}) {
     completed: false,
     hasMore: false
   };
-  if (!mongoose23.isValidObjectId(campaignId)) {
+  if (!mongoose24.isValidObjectId(campaignId)) {
     return result;
   }
   const now = /* @__PURE__ */ new Date();
@@ -8102,8 +8193,8 @@ async function processCampaignBatch(campaignId, deps = {}) {
       if (sendRes.ok) {
         claimed.status = "sent";
         claimed.sentAt = sendRes.email.sentAt ? new Date(sendRes.email.sentAt) : /* @__PURE__ */ new Date();
-        if (mongoose23.isValidObjectId(sendRes.email.id)) {
-          claimed.emailMessageId = new mongoose23.Types.ObjectId(sendRes.email.id);
+        if (mongoose24.isValidObjectId(sendRes.email.id)) {
+          claimed.emailMessageId = new mongoose24.Types.ObjectId(sendRes.email.id);
         }
         claimed.smtpMessageId = sendRes.email.messageId || void 0;
         claimed.threadId = sendRes.email.threadId;
@@ -8137,8 +8228,8 @@ async function processCampaignBatch(campaignId, deps = {}) {
         claimed.status = "ambiguous";
         claimed.lastErrorCode = sendRes.code;
         claimed.lastError = sendRes.error;
-        if (sendRes.email?.id && mongoose23.isValidObjectId(sendRes.email.id)) {
-          claimed.emailMessageId = new mongoose23.Types.ObjectId(sendRes.email.id);
+        if (sendRes.email?.id && mongoose24.isValidObjectId(sendRes.email.id)) {
+          claimed.emailMessageId = new mongoose24.Types.ObjectId(sendRes.email.id);
         }
         claimed.leaseOwner = void 0;
         claimed.leaseExpiresAt = void 0;
@@ -8148,8 +8239,8 @@ async function processCampaignBatch(campaignId, deps = {}) {
         claimed.status = "bounced";
         claimed.lastErrorCode = "HARD_BOUNCE";
         claimed.lastError = sendRes.error;
-        if (sendRes.email?.id && mongoose23.isValidObjectId(sendRes.email.id)) {
-          claimed.emailMessageId = new mongoose23.Types.ObjectId(sendRes.email.id);
+        if (sendRes.email?.id && mongoose24.isValidObjectId(sendRes.email.id)) {
+          claimed.emailMessageId = new mongoose24.Types.ObjectId(sendRes.email.id);
         }
         claimed.leaseOwner = void 0;
         claimed.leaseExpiresAt = void 0;
@@ -8166,8 +8257,8 @@ async function processCampaignBatch(campaignId, deps = {}) {
         claimed.status = "failed";
         claimed.lastErrorCode = sendRes.code;
         claimed.lastError = sendRes.error;
-        if (sendRes.email?.id && mongoose23.isValidObjectId(sendRes.email.id)) {
-          claimed.emailMessageId = new mongoose23.Types.ObjectId(sendRes.email.id);
+        if (sendRes.email?.id && mongoose24.isValidObjectId(sendRes.email.id)) {
+          claimed.emailMessageId = new mongoose24.Types.ObjectId(sendRes.email.id);
         }
         claimed.leaseOwner = void 0;
         claimed.leaseExpiresAt = void 0;
@@ -8250,7 +8341,7 @@ async function processCampaignBatch(campaignId, deps = {}) {
 }
 var activeLoops = /* @__PURE__ */ new Map();
 async function runCampaignStepForServerless(campaignId) {
-  if (!mongoose23.isValidObjectId(campaignId)) return;
+  if (!mongoose24.isValidObjectId(campaignId)) return;
   const db = getDatabaseStatus();
   if (!db.connected) return;
   await processCampaignBatch(campaignId, {
@@ -8259,7 +8350,7 @@ async function runCampaignStepForServerless(campaignId) {
   });
 }
 function triggerCampaignWorker(campaignId) {
-  if (!mongoose23.isValidObjectId(campaignId)) return;
+  if (!mongoose24.isValidObjectId(campaignId)) return;
   if (process.env.VERCEL === "1" || process.env.VERCEL === "true") {
     return;
   }
@@ -8650,7 +8741,7 @@ leadsImportRouter.post("/", async (req, res) => {
     });
     return;
   }
-  if (parsed.data.mode === "leads_and_campaign" && parsed.data.campaign && !mongoose24.isValidObjectId(parsed.data.campaign.mailboxId)) {
+  if (parsed.data.mode === "leads_and_campaign" && parsed.data.campaign && !mongoose25.isValidObjectId(parsed.data.campaign.mailboxId)) {
     res.status(400).json({
       error: "Invalid campaign mailbox ID.",
       code: "INVALID_MAILBOX_ID"
@@ -9087,7 +9178,7 @@ leadsRouter.get("/", async (req, res) => {
 });
 leadsRouter.get("/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose25.isValidObjectId(id)) {
+  if (!mongoose26.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid lead ID.", code: "INVALID_ID" });
     return;
   }
@@ -9177,7 +9268,7 @@ leadsRouter.post("/", async (req, res) => {
 });
 leadsRouter.patch("/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose25.isValidObjectId(id)) {
+  if (!mongoose26.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid lead ID.", code: "INVALID_ID" });
     return;
   }
@@ -9248,7 +9339,7 @@ leadsRouter.patch("/:id", async (req, res) => {
 });
 leadsRouter.patch("/:id/status", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose25.isValidObjectId(id)) {
+  if (!mongoose26.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid lead ID.", code: "INVALID_ID" });
     return;
   }
@@ -9282,7 +9373,7 @@ leadsRouter.patch("/:id/status", async (req, res) => {
 });
 leadsRouter.delete("/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose25.isValidObjectId(id)) {
+  if (!mongoose26.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid lead ID.", code: "INVALID_ID" });
     return;
   }
@@ -9301,7 +9392,7 @@ leadsRouter.delete("/:id", async (req, res) => {
 });
 leadsRouter.post("/:id/notes", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose25.isValidObjectId(id)) {
+  if (!mongoose26.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid lead ID.", code: "INVALID_ID" });
     return;
   }
@@ -9340,7 +9431,7 @@ leadsRouter.post("/:id/notes", async (req, res) => {
 });
 leadsRouter.patch("/:id/notes/:noteId", async (req, res) => {
   const { id, noteId } = req.params;
-  if (!mongoose25.isValidObjectId(id) || !mongoose25.isValidObjectId(noteId)) {
+  if (!mongoose26.isValidObjectId(id) || !mongoose26.isValidObjectId(noteId)) {
     res.status(400).json({ error: "Invalid lead or note ID.", code: "INVALID_ID" });
     return;
   }
@@ -9375,14 +9466,14 @@ leadsRouter.patch("/:id/notes/:noteId", async (req, res) => {
 });
 leadsRouter.delete("/:id/notes/:noteId", async (req, res) => {
   const { id, noteId } = req.params;
-  if (!mongoose25.isValidObjectId(id) || !mongoose25.isValidObjectId(noteId)) {
+  if (!mongoose26.isValidObjectId(id) || !mongoose26.isValidObjectId(noteId)) {
     res.status(400).json({ error: "Invalid lead or note ID.", code: "INVALID_ID" });
     return;
   }
   try {
     const updated = await Lead.findOneAndUpdate(
       { _id: id, "notes._id": noteId },
-      { $pull: { notes: { _id: new mongoose25.Types.ObjectId(noteId) } } },
+      { $pull: { notes: { _id: new mongoose26.Types.ObjectId(noteId) } } },
       { new: true }
     );
     if (!updated) {
@@ -9398,7 +9489,7 @@ leadsRouter.delete("/:id/notes/:noteId", async (req, res) => {
 
 // server/routes/mailboxes.ts
 import { Router as Router10 } from "express";
-import mongoose26 from "mongoose";
+import mongoose27 from "mongoose";
 init_models();
 
 // server/utils/mailboxValidation.ts
@@ -9529,7 +9620,7 @@ mailboxesRouter.get("/", async (req, res) => {
 });
 mailboxesRouter.get("/:id/quota", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose26.isValidObjectId(id)) {
+  if (!mongoose27.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid mailbox ID.", code: "INVALID_ID" });
     return;
   }
@@ -9612,7 +9703,7 @@ mailboxesRouter.post("/", async (req, res) => {
       });
       return;
     }
-    const mailboxId = new mongoose26.Types.ObjectId();
+    const mailboxId = new mongoose27.Types.ObjectId();
     const encryptedPassword = encryptMailboxSecret(
       data.smtpPassword,
       String(mailboxId)
@@ -9665,7 +9756,7 @@ mailboxesRouter.post("/", async (req, res) => {
 });
 mailboxesRouter.patch("/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose26.isValidObjectId(id)) {
+  if (!mongoose27.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid mailbox ID.", code: "INVALID_ID" });
     return;
   }
@@ -9812,7 +9903,7 @@ mailboxesRouter.patch("/:id", async (req, res) => {
 });
 mailboxesRouter.delete("/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose26.isValidObjectId(id)) {
+  if (!mongoose27.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid mailbox ID.", code: "INVALID_ID" });
     return;
   }
@@ -9869,7 +9960,7 @@ mailboxesRouter.delete("/:id", async (req, res) => {
 });
 mailboxesRouter.post("/:id/test", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose26.isValidObjectId(id)) {
+  if (!mongoose27.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid mailbox ID.", code: "INVALID_ID" });
     return;
   }
@@ -9955,15 +10046,16 @@ mailboxesRouter.post("/:id/test", async (req, res) => {
 });
 
 // server/routes/research.ts
+import crypto9 from "node:crypto";
 import { Router as Router11 } from "express";
-import mongoose28 from "mongoose";
+import mongoose29 from "mongoose";
 init_models();
 
 // server/utils/leadResearcher.ts
 import crypto8 from "node:crypto";
 import { tavily, TavilyKeylessLimitError, TavilyRequestError } from "@tavily/core";
-import mongoose27 from "mongoose";
-import { z as z11 } from "zod";
+import mongoose28 from "mongoose";
+import { z as z12 } from "zod";
 init_models();
 
 // server/utils/webFetchSecurity.ts
@@ -11123,27 +11215,77 @@ var NON_PERSON_NAME_PHRASES = /* @__PURE__ */ new Set([
   "quick links"
 ]);
 var ROLE_KEYWORDS = [
+  "head of developer relations",
+  "developer relations lead",
+  "developer advocacy lead",
+  "developer experience lead",
+  "developer education lead",
+  "developer ecosystem manager",
+  "developer marketing lead",
+  "learning and development lead",
+  "product marketing director",
+  "technical content manager",
+  "university department head",
+  "chief executive officer",
+  "chief technology officer",
+  "chief operating officer",
+  "chief marketing officer",
+  "head of engineering",
+  "head of community",
+  "head of content",
+  "head of product",
+  "head of growth",
+  "head of events",
+  "head of devrel",
+  "vp of engineering",
+  "vp engineering",
+  "vp marketing",
+  "vice president",
+  "managing partner",
+  "managing principal",
+  "managing director",
+  "executive director",
+  "operations director",
+  "marketing director",
+  "programme director",
+  "program director",
+  "programme manager",
+  "program manager",
+  "product director",
+  "product manager",
+  "engineering manager",
+  "documentation lead",
+  "community manager",
+  "community lead",
+  "conference organizer",
+  "event director",
+  "hackathon lead",
+  "ecosystem lead",
+  "partnerships manager",
+  "partnership manager",
+  "partnerships lead",
+  "training manager",
+  "developer advocate",
+  "devrel lead",
+  "dx lead",
+  "technical writer",
+  "protocol lead",
+  "grants lead",
   "co-founder",
   "cofounder",
   "founder",
-  "chief executive officer",
   "ceo",
-  "president",
-  "owner",
-  "managing partner",
-  "managing principal",
-  "principal",
-  "partner",
-  "managing director",
-  "executive director",
-  "director",
-  "vice president",
-  "vp",
-  "head of",
   "cto",
   "cfo",
   "coo",
   "cmo",
+  "president",
+  "owner",
+  "principal",
+  "partner",
+  "director",
+  "manager",
+  "lead",
   "creator",
   "host",
   "producer",
@@ -11335,10 +11477,48 @@ function extractIdentity(pages, structuredData, contacts, targetRoles, snippet =
       });
     }
   }
+  const matchEmailForName = (fullName, explicitEmail = "") => {
+    if (explicitEmail && isUsefulPublicEmailAddress(explicitEmail)) {
+      return explicitEmail;
+    }
+    const tokens = fullName.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter((t) => t.length >= 3);
+    if (tokens.length === 0) return "";
+    const byLocal = contacts.emails.find((e) => {
+      if (e.contactType !== "personal") return false;
+      const local = e.email.split("@")[0]?.toLowerCase() || "";
+      return tokens.some((tok) => local.includes(tok));
+    });
+    if (byLocal) return byLocal.email;
+    const bySnippet = contacts.emails.find((e) => {
+      const snip = (e.contextSnippet || "").toLowerCase();
+      return tokens.length >= 2 && tokens.every((tok) => snip.includes(tok));
+    });
+    return bySnippet?.email || "";
+  };
   candidates.sort((a, b) => b.score - a.score);
-  const best = candidates[0];
+  const dedupedByName = /* @__PURE__ */ new Map();
+  for (const cand of candidates) {
+    const key = cand.fullName.toLowerCase().replace(/\s+/g, " ").trim();
+    const structuredPerson = structuredData.persons.find(
+      (sp) => sp.fullName.toLowerCase().trim() === key
+    );
+    const matchedEmail = matchEmailForName(cand.fullName, structuredPerson?.email || "");
+    const existing = dedupedByName.get(key);
+    if (!existing) {
+      dedupedByName.set(key, {
+        ...cand,
+        ...matchedEmail ? { email: matchedEmail } : {}
+      });
+    } else {
+      if (!existing.role && cand.role) existing.role = cand.role;
+      if (!existing.linkedinUrl && cand.linkedinUrl) existing.linkedinUrl = cand.linkedinUrl;
+      if (!existing.email && matchedEmail) existing.email = matchedEmail;
+    }
+  }
+  const dedupedCandidates = Array.from(dedupedByName.values()).sort((a, b) => b.score - a.score);
+  const best = dedupedCandidates[0];
   const bestName = best ? createExtractedField(best.fullName, best.status, best.sourceUrl, best.extractionMethod, now) : createExtractedField(null, "not_found", null, null, now);
-  const bestWithRole = candidates.find((c) => c.role) || best;
+  const bestWithRole = dedupedCandidates.find((c) => c.role) || best;
   const bestRole = bestWithRole && bestWithRole.role ? createExtractedField(
     bestWithRole.role,
     bestWithRole.status,
@@ -11361,7 +11541,7 @@ function extractIdentity(pages, structuredData, contacts, targetRoles, snippet =
     bestName,
     bestRole,
     bestLinkedIn,
-    candidates: candidates.slice(0, 8)
+    candidates: dedupedCandidates.slice(0, 8)
   };
 }
 var US_STATES = /* @__PURE__ */ new Set([
@@ -12005,47 +12185,967 @@ function mapWebHitToDiscoveryCandidate(hit, sourceAdapter, category) {
   };
 }
 
+// server/utils/research/serviceCatalogue.ts
+import { z as z11 } from "zod";
+var PORTFOLIO_CAPABILITIES_SUMMARY = {
+  ownerName: "Laniyan Abdul-Qawi",
+  portfolioUrl: "https://laniyanabdulqawi.vercel.app/",
+  positioning: "Software Engineer & Developer Advocate building web apps, decentralized protocols, developer documentation, and technical communities.",
+  proofPoints: [
+    "Engineering: Next.js, React, TypeScript, Tailwind CSS, peer-to-peer / Waku messaging apps, GDGOC Unilorin Resource Hub, Whisper Board, Open Designers",
+    "DevRel & Writing: Technical articles, developer onboarding tutorials, decentralized messaging & Logos stack explainers, hands-on integration guides",
+    "Community & Events: DevFest Ilorin organizing/speaking, GDGOC Unilorin community leadership, technical workshops, mentorship & campus developer programmes"
+  ]
+};
+var ORGANIZATION_TYPE_OPTIONS = [
+  { id: "startup", label: "Startups", keywords: ["startup", "seed", "series a", "series b", "mvp", "early-stage", "venture", "founder"] },
+  { id: "saas", label: "SaaS Companies", keywords: ["saas", "subscription", "cloud platform", "b2b software", "workspace", "dashboard", "crm"] },
+  { id: "tech_company", label: "Technology Companies", keywords: ["software", "engineering", "platform", "technology", "digital product", "tech company"] },
+  { id: "devtools_api", label: "Developer Tools & APIs", keywords: ["api", "sdk", "cli", "developer", "devtools", "docs", "webhook", "documentation", "sandbox"] },
+  { id: "cloud_infra", label: "Cloud & Infrastructure", keywords: ["cloud", "infrastructure", "devops", "kubernetes", "serverless", "hosting", "observability"] },
+  { id: "web3_protocol", label: "Web3 & P2P Protocols", keywords: ["web3", "protocol", "blockchain", "decentralized", "p2p", "ecosystem", "grants", "hackathon"] },
+  { id: "open_source", label: "Open-Source Projects", keywords: ["open source", "open-source", "github", "contributors", "maintainer", "mit license", "apache"] },
+  { id: "sme_business", label: "SMEs & Established Businesses", keywords: ["agency", "firm", "services", "consulting", "clinic", "retail", "commerce", "smb", "sme"] },
+  { id: "ngo_foundation", label: "NGOs & Educational Foundations", keywords: ["nonprofit", "non-profit", "ngo", "foundation", "fellowship", "impact", "charity", "civic"] },
+  { id: "university_edu", label: "Universities & Training Orgs", keywords: ["university", "college", "campus", "faculty", "department", "bootcamp", "academy", "school"] },
+  { id: "conference_event", label: "Conferences & Event Organizers", keywords: ["conference", "summit", "devfest", "hackathon", "symposium", "meetup", "call for speakers", "cfp"] },
+  { id: "accelerator_hub", label: "Accelerators & Innovation Hubs", keywords: ["accelerator", "incubator", "innovation hub", "venture studio", "tech hub", "coworking"] },
+  { id: "tech_community", label: "Developer & Tech Communities", keywords: ["community", "chapter", "gdg", "guild", "network", "ambassador", "collective"] },
+  { id: "creator_media", label: "Developer Educators & Media", keywords: ["youtube", "newsletter", "podcast", "tutorial", "educator", "course", "media"] }
+];
+var SERVICE_CATEGORIES = [
+  {
+    id: "software_engineering",
+    code: "A",
+    name: "Software Engineering & Development",
+    description: "Frontend, full-stack Next.js/React apps, SaaS platforms, MVPs, internal dashboards, community portals, API integrations, and Web3/P2P prototypes.",
+    defaultOrgTypes: ["startup", "saas", "tech_company", "sme_business", "ngo_foundation"],
+    defaultRoles: ["CTO", "Head of Engineering", "Product Manager", "Product Director", "Founder", "CEO", "Operations Director"]
+  },
+  {
+    id: "developer_relations",
+    code: "B",
+    name: "Developer Relations & Advocacy",
+    description: "DevRel strategy, developer advocacy, onboarding, DX improvement, community activation, feedback programmes, and ecosystem adoption.",
+    defaultOrgTypes: ["devtools_api", "cloud_infra", "web3_protocol", "open_source", "saas", "startup"],
+    defaultRoles: ["Head of Developer Relations", "Developer Experience Lead", "Developer Advocacy Lead", "Head of Growth", "VP Marketing", "Product Marketing Director", "CTO"]
+  },
+  {
+    id: "technical_content",
+    code: "C",
+    name: "Technical Documentation & Content",
+    description: "Technical & API documentation, developer tutorials, engineering articles, video demos, product walkthroughs, and onboarding guides.",
+    defaultOrgTypes: ["devtools_api", "saas", "open_source", "cloud_infra", "startup", "tech_company"],
+    defaultRoles: ["Head of Content", "Technical Content Manager", "Developer Relations Lead", "Developer Education Lead", "Developer Experience Lead", "Marketing Director", "CTO"]
+  },
+  {
+    id: "developer_education",
+    code: "D",
+    name: "Developer Education, Training & Speaking",
+    description: "Technical workshops, developer training, conference speaking, keynotes, university tech training, mentorship, and bootcamps.",
+    defaultOrgTypes: ["university_edu", "conference_event", "tech_community", "ngo_foundation", "accelerator_hub", "tech_company"],
+    defaultRoles: ["Programme Director", "Training Manager", "Learning and Development Lead", "Conference Organizer", "Event Director", "Community Lead", "University Department Head", "Partnership Manager"]
+  },
+  {
+    id: "community_building",
+    code: "E",
+    name: "Community Building & Management",
+    description: "Developer community strategy, operations, growth, retention, university tech clubs, campus ambassador programmes, and community resource portals.",
+    defaultOrgTypes: ["tech_community", "devtools_api", "web3_protocol", "open_source", "university_edu", "accelerator_hub"],
+    defaultRoles: ["Head of Community", "Community Lead", "Community Manager", "Developer Ecosystem Manager", "Programme Manager", "Partnerships Lead"]
+  },
+  {
+    id: "events_hackathons",
+    code: "F",
+    name: "Events, Hackathons & Ecosystem Programmes",
+    description: "Hackathon planning & execution, developer events, conferences, campus programmes, ecosystem initiatives, and event partnerships.",
+    defaultOrgTypes: ["conference_event", "web3_protocol", "devtools_api", "accelerator_hub", "university_edu", "tech_community"],
+    defaultRoles: ["Event Director", "Head of Events", "Hackathon Lead", "Developer Marketing Lead", "Ecosystem Lead", "Partnerships Manager", "Community Lead"]
+  },
+  {
+    id: "technical_consulting",
+    code: "G",
+    name: "Technical Consulting & Advisory",
+    description: "Product consulting, technical project planning, DX & onboarding reviews, docs audits, and community/ecosystem strategy advisory.",
+    defaultOrgTypes: ["startup", "saas", "devtools_api", "web3_protocol", "ngo_foundation", "sme_business"],
+    defaultRoles: ["CTO", "VP Engineering", "Head of Product", "Head of Developer Relations", "Founder", "Operations Director"]
+  }
+];
+var SIGNALS = {
+  hiringOrScaling: {
+    id: "hiring_scaling",
+    label: "Hiring engineers or expanding product team",
+    description: "Careers or team pages mentioning open engineering, product, or frontend roles.",
+    patterns: ["hiring", "careers", "open roles", "join our team", "software engineer", "frontend", "full-stack"],
+    weight: 14
+  },
+  newProductLaunch: {
+    id: "product_launch",
+    label: "New product, portal, or MVP launch",
+    description: "Announcements about beta releases, new web portals, SaaS launches, or digital transformation.",
+    patterns: ["beta", "launch", "introducing", "new platform", "web app", "portal", "dashboard", "digital product", "prototype"],
+    weight: 16
+  },
+  legacyOrWeakWeb: {
+    id: "web_modernization",
+    label: "Active services business needing modern web tools/dashboards",
+    description: "Organizations managing bookings, workflows, resource libraries, or customer portals online.",
+    patterns: ["book online", "client portal", "resource hub", "workflow", "operations", "appointment", "member portal", "custom software"],
+    weight: 12
+  },
+  apiOrSdkSurface: {
+    id: "api_sdk_surface",
+    label: "Public API, SDK, or developer platform",
+    description: "Mentions of REST/GraphQL APIs, SDKs, CLI tools, webhooks, or developer portals.",
+    patterns: ["api", "sdk", "cli", "developer portal", "webhooks", "sandbox", "quickstart", "documentation", "docs"],
+    weight: 18
+  },
+  developerAdoptionPush: {
+    id: "developer_adoption",
+    label: "Developer ecosystem, grants, or ambassador growth",
+    description: "Signals of growing developer adoption, ecosystem funds, community Discord/Slack, or contributor onboarding.",
+    patterns: ["developer community", "ecosystem", "ambassador", "grants", "bounty", "contributors", "discord", "devrel", "developer advocate"],
+    weight: 18
+  },
+  docsAndTutorialsNeeded: {
+    id: "docs_tutorials",
+    label: "Active technical blog, changelog, or guides hub",
+    description: "Company publishes changelog, tutorials, guides, or API reference materials for technical users.",
+    patterns: ["tutorial", "guide", "changelog", "getting started", "api reference", "walkthrough", "blog", "resources"],
+    weight: 15
+  },
+  workshopOrSpeakerCall: {
+    id: "speaker_workshop",
+    label: "Conferences, workshops, CFPs, or training programmes",
+    description: "Event schedule, call for speakers, bootcamp curriculum, university seminar, or training calendar.",
+    patterns: ["workshop", "bootcamp", "training", "conference", "call for speakers", "cfp", "speakers", "agenda", "curriculum", "cohort", "mentorship"],
+    weight: 18
+  },
+  hackathonOrCampus: {
+    id: "hackathon_campus",
+    label: "Hackathons, campus chapters, or ecosystem programmes",
+    description: "Mentions of hackathons, buildathons, demo days, student chapters, or partner sponsorships.",
+    patterns: ["hackathon", "buildathon", "demo day", "campus", "student", "fellowship", "accelerator", "incubator", "sponsor"],
+    weight: 18
+  },
+  web3OrP2P: {
+    id: "web3_p2p",
+    label: "Decentralized, Web3, or peer-to-peer architecture",
+    description: "Protocol tooling, messaging, decentralized apps, or Web3 developer ecosystems.",
+    patterns: ["web3", "decentralized", "peer-to-peer", "p2p", "protocol", "smart contract", "onchain", "waku", "libp2p"],
+    weight: 15
+  }
+};
+var DEFAULT_SERVICE_CATALOGUE = [
+  // Category A: Software Engineering & Development
+  {
+    id: "eng_frontend_fullstack",
+    name: "Frontend & Full-Stack Web Development",
+    categoryId: "software_engineering",
+    categoryName: "Software Engineering & Development",
+    description: "Production React, Next.js, TypeScript, and full-stack web applications tailored for speed, reliability, and clear UX.",
+    deliverables: ["Responsive React/Next.js frontend", "Full-stack API & database integration", "Authentication, dashboards, and deployment"],
+    idealCustomerProfile: "Startups, SaaS companies, tech companies, and SMEs shipping new digital products or modernizing web platforms.",
+    targetOrgTypes: ["startup", "saas", "tech_company", "sme_business", "ngo_foundation"],
+    relevantIndustries: ["B2B SaaS", "Fintech", "EdTech", "Healthcare Tech", "Digital Agencies", "E-commerce"],
+    decisionMakerRoles: ["CTO", "Head of Engineering", "VP of Engineering", "Product Manager", "Founder", "CEO"],
+    discoveryStrategies: ["Search startups & SaaS firms launching web products or hiring product engineering capacity", "Scan for API/dashboard/portal mentions"],
+    queryTemplates: [
+      '"{industry}" {location} software product platform "contact" OR "about"',
+      "{orgType} in {location} web platform SaaS product team",
+      "{industry} startup {location} engineering product lead email"
+    ],
+    opportunitySignals: [SIGNALS.newProductLaunch, SIGNALS.hiringOrScaling, SIGNALS.legacyOrWeakWeb],
+    exclusionCriteria: ["enterprise staffing agencies", "recruitment job boards", "review directories"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses"],
+    portfolioProofPoints: ["Built Whisper Board & GDGOC Unilorin Resource Hub using Next.js, React, TypeScript, and Tailwind CSS"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+  },
+  {
+    id: "eng_saas_mvp",
+    name: "SaaS, Custom Web Apps & MVP Prototyping",
+    categoryId: "software_engineering",
+    categoryName: "Software Engineering & Development",
+    description: "Rapid MVP builds, SaaS product architecture, and custom digital tools from discovery to production launch.",
+    deliverables: ["Interactive MVP prototype", "Multi-tenant SaaS workflows", "Payment/API integrations"],
+    idealCustomerProfile: "Founders, innovation hubs, NGOs, and SMEs validating new digital products or internal platforms.",
+    targetOrgTypes: ["startup", "saas", "accelerator_hub", "sme_business", "ngo_foundation"],
+    relevantIndustries: ["Early-stage Startups", "SaaS", "Innovation Hubs", "Social Impact Tech", "B2B Services"],
+    decisionMakerRoles: ["Founder", "CEO", "Product Director", "Product Manager", "CTO", "Operations Director"],
+    discoveryStrategies: ["Target venture studios, accelerators, SaaS startups, and digital-first organizations launching new tools"],
+    queryTemplates: [
+      "{industry} {location} SaaS MVP digital product studio OR startup",
+      "{orgType} {location} launching platform portal beta contact"
+    ],
+    opportunitySignals: [SIGNALS.newProductLaunch, SIGNALS.hiringOrScaling, SIGNALS.apiOrSdkSurface],
+    exclusionCriteria: ["job aggregators", "generic SEO blogs"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses"],
+    portfolioProofPoints: ["Delivered end-to-end digital platforms, API workflows, and interactive dashboards"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+  },
+  {
+    id: "eng_dashboards_portals",
+    name: "Dashboards, Community Portals & API Integrations",
+    categoryId: "software_engineering",
+    categoryName: "Software Engineering & Development",
+    description: "Internal business dashboards, member/community resource portals, and third-party API integrations.",
+    deliverables: ["Admin & analytics dashboards", "Community resource hubs", "REST/Webhook/Google Sheets/CRM integrations"],
+    idealCustomerProfile: "Growing SMEs, NGOs, communities, and SaaS teams needing custom portals, resource directories, or automation.",
+    targetOrgTypes: ["sme_business", "ngo_foundation", "tech_community", "saas", "university_edu"],
+    relevantIndustries: ["Communities", "Education", "Nonprofits", "B2B Operations", "Tech Hubs"],
+    decisionMakerRoles: ["Operations Director", "Programme Director", "Product Manager", "CTO", "Community Lead", "Founder"],
+    discoveryStrategies: ["Target organizations running member portals, resource hubs, fellowship directories, or multi-step operations"],
+    queryTemplates: [
+      "{industry} {location} member portal OR resource hub OR dashboard",
+      "{orgType} {location} fellowship directory programme applications contact"
+    ],
+    opportunitySignals: [SIGNALS.legacyOrWeakWeb, SIGNALS.newProductLaunch, SIGNALS.apiOrSdkSurface],
+    exclusionCriteria: ["template marketplaces", "wordpress theme lists"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses"],
+    portfolioProofPoints: ["Built GDGOC Unilorin Resource Hub and Google Sheets-backed directory workflows"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+  },
+  {
+    id: "eng_web3_p2p",
+    name: "Web3 & Peer-to-Peer Application Prototypes",
+    categoryId: "software_engineering",
+    categoryName: "Software Engineering & Development",
+    description: "Decentralized web frontends, peer-to-peer messaging prototypes, and Web3 developer showcase applications.",
+    deliverables: ["P2P messaging or Web3 web prototype", "Protocol SDK integration", "Technical demo & walkthrough"],
+    idealCustomerProfile: "Web3 protocols, decentralized infrastructure teams, and ecosystem grant programmes seeking working developer demos.",
+    targetOrgTypes: ["web3_protocol", "open_source", "devtools_api", "startup"],
+    relevantIndustries: ["Web3 Infrastructure", "Decentralized Messaging", "Blockchain Tooling", "Open Protocols"],
+    decisionMakerRoles: ["Head of Developer Relations", "Ecosystem Lead", "CTO", "Product Manager", "Protocol Lead", "Grants Lead"],
+    discoveryStrategies: ["Search Web3/P2P protocols running developer ecosystems, grants, or SDK showcases"],
+    queryTemplates: [
+      "web3 decentralized protocol developer ecosystem grants {location}",
+      "{industry} peer-to-peer SDK protocol developer docs contact"
+    ],
+    opportunitySignals: [SIGNALS.web3OrP2P, SIGNALS.apiOrSdkSurface, SIGNALS.developerAdoptionPush],
+    exclusionCriteria: ["token price trackers", "crypto casino / trading spam"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses"],
+    portfolioProofPoints: ["Built decentralized P2P messaging apps and technical showcases using the Waku / Logos stack"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+  },
+  // Category B: Developer Relations & Advocacy
+  {
+    id: "devrel_strategy_advocacy",
+    name: "Developer Relations Strategy & Advocacy",
+    categoryId: "developer_relations",
+    categoryName: "Developer Relations & Advocacy",
+    description: "End-to-end DevRel strategy, developer advocacy, ecosystem evangelism, and technical product education.",
+    deliverables: ["DevRel programme roadmap", "Technical advocacy campaigns & talks", "Developer feedback loops"],
+    idealCustomerProfile: "API providers, developer-tool startups, cloud infrastructure companies, and Web3 protocols growing developer adoption.",
+    targetOrgTypes: ["devtools_api", "cloud_infra", "web3_protocol", "open_source", "saas", "startup"],
+    relevantIndustries: ["Developer Tools", "API Platforms", "Cloud Infrastructure", "AI/ML APIs", "Web3 Protocols"],
+    decisionMakerRoles: ["Head of Developer Relations", "Developer Advocacy Lead", "Developer Experience Lead", "Head of Growth", "VP Marketing", "Product Marketing Director", "CTO"],
+    discoveryStrategies: ["Discover API-first, SDK, cloud, and open-source products scaling external developer adoption"],
+    queryTemplates: [
+      '{industry} developer platform API SDK {location} "developers" OR "docs"',
+      "{orgType} {location} developer relations OR developer advocacy team"
+    ],
+    opportunitySignals: [SIGNALS.apiOrSdkSurface, SIGNALS.developerAdoptionPush, SIGNALS.docsAndTutorialsNeeded],
+    exclusionCriteria: ["generic marketing agencies", "non-technical consumer brands"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses"],
+    portfolioProofPoints: ["Active Developer Advocate experienced in community activation, technical workshops, and ecosystem growth"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+  },
+  {
+    id: "devrel_onboarding_dx",
+    name: "Developer Onboarding, DX & Adoption Programmes",
+    categoryId: "developer_relations",
+    categoryName: "Developer Relations & Advocacy",
+    description: "Friction audits, quickstart onboarding flows, developer feedback programmes, and product adoption campaigns.",
+    deliverables: ["Developer onboarding & DX audit", "Sample apps & starter templates", "Feedback & adoption metrics playbook"],
+    idealCustomerProfile: "SaaS businesses targeting developers, API platforms, and infrastructure startups launching new SDKs.",
+    targetOrgTypes: ["devtools_api", "cloud_infra", "saas", "open_source", "web3_protocol"],
+    relevantIndustries: ["API Infrastructure", "DevTools", "Fintech APIs", "Data & AI Platforms", "Cloud Services"],
+    decisionMakerRoles: ["Developer Experience Lead", "Head of Developer Relations", "Product Marketing Director", "Head of Product", "CTO"],
+    discoveryStrategies: ["Identify developer platforms launching v2 APIs, SDKs, sandboxes, or self-serve onboarding"],
+    queryTemplates: [
+      "{industry} API SDK quickstart sandbox {location} developers",
+      "{orgType} developer experience onboarding {location} contact"
+    ],
+    opportunitySignals: [SIGNALS.apiOrSdkSurface, SIGNALS.newProductLaunch, SIGNALS.developerAdoptionPush],
+    exclusionCriteria: ["job boards", "news aggregators"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses"],
+    portfolioProofPoints: ["Combines engineering implementation with DevRel onboarding clarity"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+  },
+  // Category C: Technical Documentation & Content
+  {
+    id: "content_docs_api",
+    name: "Technical & API Documentation",
+    categoryId: "technical_content",
+    categoryName: "Technical Documentation & Content",
+    description: "Clear API references, architecture docs, SDK integration guides, and developer onboarding documentation.",
+    deliverables: ["API & SDK documentation suites", "Developer onboarding & quickstart guides", "Sample code & reference walkthroughs"],
+    idealCustomerProfile: "API companies, open-source projects, SaaS platforms, and infrastructure startups with complex technical products.",
+    targetOrgTypes: ["devtools_api", "open_source", "cloud_infra", "saas", "web3_protocol"],
+    relevantIndustries: ["Developer Tools", "Fintech APIs", "Cloud & DevOps", "Open Source Software", "B2B SaaS"],
+    decisionMakerRoles: ["Head of Content", "Technical Content Manager", "Developer Relations Lead", "Developer Experience Lead", "CTO", "Marketing Director"],
+    discoveryStrategies: ["Find companies maintaining public developer docs, API references, or open-source wikis"],
+    queryTemplates: [
+      '{industry} "documentation" "API" developer guides {location}',
+      "{orgType} technical documentation API reference {location}"
+    ],
+    opportunitySignals: [SIGNALS.apiOrSdkSurface, SIGNALS.docsAndTutorialsNeeded, SIGNALS.newProductLaunch],
+    exclusionCriteria: ["generic copywriting agencies", "content farms"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses"],
+    portfolioProofPoints: ["Published clear technical explainers on decentralized messaging, React Router workflows, and developer setups"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+  },
+  {
+    id: "content_tutorials_video",
+    name: "Developer Tutorials, Technical Articles & Video Walkthroughs",
+    categoryId: "technical_content",
+    categoryName: "Technical Documentation & Content",
+    description: "Hands-on developer tutorials, engineering blog articles, product walkthroughs, and technical video content.",
+    deliverables: ["Step-by-step developer tutorials", "Engineering blog posts & case studies", "Technical video demos & walkthroughs"],
+    idealCustomerProfile: "Developer-tool companies, SaaS teams, open-source ecosystems, and technical YouTube/media initiatives.",
+    targetOrgTypes: ["devtools_api", "saas", "open_source", "web3_protocol", "creator_media"],
+    relevantIndustries: ["Developer Tools", "AI Platforms", "Web3", "Cloud SaaS", "Developer Education"],
+    decisionMakerRoles: ["Head of Content", "Technical Content Manager", "Developer Relations Lead", "Developer Education Lead", "Product Marketing Director"],
+    discoveryStrategies: ["Locate developer tools and SaaS blogs publishing technical tutorials, release walkthroughs, or YouTube developer channels"],
+    queryTemplates: [
+      "{industry} developer blog tutorials walkthroughs {location}",
+      "{orgType} technical writing developer content {location}"
+    ],
+    opportunitySignals: [SIGNALS.docsAndTutorialsNeeded, SIGNALS.apiOrSdkSurface, SIGNALS.developerAdoptionPush],
+    exclusionCriteria: ["SEO link farms", "scraped tutorial sites"],
+    preferredAdapters: ["tavily", "duckduckgo", "youtube", "public_website"],
+    preferredCategories: ["businesses", "creators"],
+    portfolioProofPoints: ["Authored developer-facing tutorials covering Logos/Waku messaging and modern frontend integrations"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+  },
+  // Category D: Developer Education, Training & Speaking
+  {
+    id: "edu_workshops_training",
+    name: "Technical Workshops, Developer Training & Bootcamps",
+    categoryId: "developer_education",
+    categoryName: "Developer Education, Training & Speaking",
+    description: "Hands-on technical workshops, practical developer training programmes, mentorship cohorts, and university tech sessions.",
+    deliverables: ["Live technical workshop curriculum", "Hands-on coding labs & starter repos", "Developer cohort mentorship & training"],
+    idealCustomerProfile: "Universities, training organizations, NGOs, educational foundations, tech hubs, and corporate L&D teams.",
+    targetOrgTypes: ["university_edu", "ngo_foundation", "accelerator_hub", "tech_community", "tech_company"],
+    relevantIndustries: ["Higher Education", "Developer Bootcamps", "NGO Digital Skills", "Tech Hubs", "Corporate Training"],
+    decisionMakerRoles: ["Programme Director", "Training Manager", "Learning and Development Lead", "University Department Head", "Community Lead", "Partnership Manager"],
+    discoveryStrategies: ["Discover universities, fellowships, digital skills foundations, coding bootcamps, and innovation hubs"],
+    queryTemplates: [
+      "{industry} developer training OR coding bootcamp OR workshop {location}",
+      "university computer science OR tech hub fellowship training {location} contact"
+    ],
+    opportunitySignals: [SIGNALS.workshopOrSpeakerCall, SIGNALS.hackathonOrCampus, SIGNALS.docsAndTutorialsNeeded],
+    exclusionCriteria: ["course aggregator marketplaces", "unverified affiliate blogs"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website", "public_directory"],
+    preferredCategories: ["businesses", "individuals"],
+    portfolioProofPoints: ["Led hands-on university & community training sessions, GDGOC mentorship, and workshop curricula"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+  },
+  {
+    id: "edu_speaking_keynotes",
+    name: "Conference Speaking, Keynotes & Technical Presentations",
+    categoryId: "developer_education",
+    categoryName: "Developer Education, Training & Speaking",
+    description: "Conference talks, keynotes, technical presentations, and live product/architecture sessions for developer audiences.",
+    deliverables: ["Conference keynote or technical talk", "Live coding demo & slide deck", "Post-event community engagement"],
+    idealCustomerProfile: "Tech conferences, developer summits, event organizers, universities, and ecosystem roadshows.",
+    targetOrgTypes: ["conference_event", "tech_community", "university_edu", "web3_protocol", "devtools_api"],
+    relevantIndustries: ["Tech Conferences", "Developer Summits", "Web3 Ecosystems", "Software Engineering Events"],
+    decisionMakerRoles: ["Conference Organizer", "Event Director", "Programme Director", "Community Lead", "Partnership Manager"],
+    discoveryStrategies: ["Find tech conferences, regional developer summits, CFPs, and community speaker series"],
+    queryTemplates: [
+      'tech conference OR developer summit {location} "speakers" OR "call for speakers" contact',
+      "{industry} developer conference {location} programme organizer email"
+    ],
+    opportunitySignals: [SIGNALS.workshopOrSpeakerCall, SIGNALS.hackathonOrCampus, SIGNALS.developerAdoptionPush],
+    exclusionCriteria: ["ticket reseller spam", "past dead event archives without contact"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses", "individuals"],
+    portfolioProofPoints: ["Experienced conference speaker and community organizer (including DevFest Ilorin & university developer summits)"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+  },
+  // Category E: Community Building & Management
+  {
+    id: "comm_strategy_management",
+    name: "Developer Community Strategy, Growth & Management",
+    categoryId: "community_building",
+    categoryName: "Community Building & Management",
+    description: "Community strategy, daily operations, member retention, ambassador programmes, and regional chapter activation.",
+    deliverables: ["Community growth & retention playbook", "Ambassador/advocate programme design", "Community events & feedback cadence"],
+    idealCustomerProfile: "Developer-tool startups, Web3 protocols, open-source foundations, and tech ecosystems building active user communities.",
+    targetOrgTypes: ["tech_community", "devtools_api", "web3_protocol", "open_source", "accelerator_hub"],
+    relevantIndustries: ["Developer Ecosystems", "Web3 Communities", "Open Source", "Tech Hubs", "Developer Tools"],
+    decisionMakerRoles: ["Head of Community", "Community Lead", "Community Manager", "Developer Ecosystem Manager", "Head of Developer Relations", "Partnerships Lead"],
+    discoveryStrategies: ["Identify ecosystems running ambassador cohorts, regional chapters, or developer guilds"],
+    queryTemplates: [
+      "{industry} developer community ambassador programme {location}",
+      "{orgType} community manager OR ecosystem lead {location} contact"
+    ],
+    opportunitySignals: [SIGNALS.developerAdoptionPush, SIGNALS.hackathonOrCampus, SIGNALS.workshopOrSpeakerCall],
+    exclusionCriteria: ["reddit/quora threads", "social media aggregators"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses"],
+    portfolioProofPoints: ["Built and scaled local developer communities including GDGOC Unilorin & DevFest Ilorin"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+  },
+  {
+    id: "comm_university_campus",
+    name: "University Tech Communities, Campus Programmes & Resource Hubs",
+    categoryId: "community_building",
+    categoryName: "Community Building & Management",
+    description: "Campus ambassador activation, student developer chapters, educational partnerships, and custom community resource hubs.",
+    deliverables: ["Campus programme structure & partnerships", "Community resource platform", "Student mentorship & workshop series"],
+    idealCustomerProfile: "Technology companies running campus outreach, educational foundations, student hubs, and developer ecosystems.",
+    targetOrgTypes: ["university_edu", "tech_community", "ngo_foundation", "devtools_api", "web3_protocol"],
+    relevantIndustries: ["Campus Tech Ecosystems", "Developer Education", "NGO Tech Programmes", "Developer Platforms"],
+    decisionMakerRoles: ["Programme Manager", "Community Lead", "University Department Head", "Developer Ecosystem Manager", "Partnerships Lead"],
+    discoveryStrategies: ["Search campus developer programmes, regional tech hubs, and student-focused ecosystem initiatives"],
+    queryTemplates: [
+      "campus ambassador OR university developer programme {location}",
+      "tech hub OR foundation youth developer programme {location} contact"
+    ],
+    opportunitySignals: [SIGNALS.hackathonOrCampus, SIGNALS.workshopOrSpeakerCall, SIGNALS.developerAdoptionPush],
+    exclusionCriteria: ["generic scholarship spam sites"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses"],
+    portfolioProofPoints: ["Led GDGOC Unilorin community initiatives and engineered the GDGOC Unilorin Resource Hub"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+  },
+  // Category F: Events, Hackathons & Ecosystem Programmes
+  {
+    id: "events_hackathons_ecosystem",
+    name: "Hackathons, Developer Events & Ecosystem Programmes",
+    categoryId: "events_hackathons",
+    categoryName: "Events, Hackathons & Ecosystem Programmes",
+    description: "Hackathon planning & execution, developer meetups, technical programming, ecosystem campaigns, and event partnerships.",
+    deliverables: ["Hackathon track & challenge design", "Technical mentoring & judging ops", "Developer event programming & partner coordination"],
+    idealCustomerProfile: "Web3 ecosystems, developer-tool companies, accelerators, tech hubs, and conference organizers.",
+    targetOrgTypes: ["conference_event", "web3_protocol", "accelerator_hub", "devtools_api", "tech_community", "university_edu"],
+    relevantIndustries: ["Hackathons & Buildathons", "Tech Events", "Web3 Ecosystems", "Startup Accelerators"],
+    decisionMakerRoles: ["Event Director", "Head of Events", "Hackathon Lead", "Ecosystem Lead", "Partnerships Manager", "Developer Marketing Lead"],
+    discoveryStrategies: ["Find hackathon organizers, ecosystem grant teams, accelerators, and annual developer summits"],
+    queryTemplates: [
+      "hackathon OR buildathon {location} {industry} organizer sponsor contact",
+      "developer ecosystem event OR tech summit {location} partnerships contact"
+    ],
+    opportunitySignals: [SIGNALS.hackathonOrCampus, SIGNALS.workshopOrSpeakerCall, SIGNALS.developerAdoptionPush],
+    exclusionCriteria: ["expired event ticket sites", "generic listings without organizers"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses"],
+    portfolioProofPoints: ["Organized and supported developer events & DevFest Ilorin community programming"],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 30, orgCredibility: 10, decisionMaker: 15, contactability: 15 }
+  },
+  // Category G: Technical Consulting & Advisory
+  {
+    id: "consult_dx_docs_architecture",
+    name: "Technical Product, DX, Docs & Ecosystem Advisory",
+    categoryId: "technical_consulting",
+    categoryName: "Technical Consulting & Advisory",
+    description: "Product planning, technical architecture reviews, developer experience & onboarding audits, documentation audits, and community strategy consulting.",
+    deliverables: ["DX & developer onboarding audit", "Technical documentation & adoption review", "Product architecture & ecosystem action plan"],
+    idealCustomerProfile: "Startups, SaaS teams, API companies, NGOs, and Web3 protocols seeking senior guidance before scaling engineering or ecosystem spend.",
+    targetOrgTypes: ["startup", "saas", "devtools_api", "web3_protocol", "ngo_foundation", "sme_business"],
+    relevantIndustries: ["B2B SaaS", "Developer Tools", "Web3", "Tech Startups", "Digital Nonprofits"],
+    decisionMakerRoles: ["CTO", "VP Engineering", "Head of Product", "Head of Developer Relations", "Founder", "Operations Director"],
+    discoveryStrategies: ["Identify growing technical organizations scaling new APIs, multi-team apps, or ecosystem launches"],
+    queryTemplates: [
+      "{industry} {location} engineering product team scaling platform contact",
+      "{orgType} {location} API platform developer documentation advisory"
+    ],
+    opportunitySignals: [SIGNALS.apiOrSdkSurface, SIGNALS.newProductLaunch, SIGNALS.developerAdoptionPush, SIGNALS.hiringOrScaling],
+    exclusionCriteria: ["staffing agencies", "directories"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses", "individuals"],
+    portfolioProofPoints: ["Bridges full-stack engineering execution with DevRel, technical documentation, and ecosystem growth"],
+    scoringWeights: { serviceFit: 28, opportunitySignal: 27, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+  }
+];
+var createCustomServiceSchema = z11.object({
+  serviceId: z11.string().trim().max(120).optional(),
+  name: z11.string().trim().min(2, "Service name must be at least 2 characters.").max(140),
+  categoryId: z11.string().trim().max(80).optional().default("custom_services"),
+  categoryName: z11.string().trim().max(100).optional().default("Custom Services"),
+  description: z11.string().trim().min(5, "Enter a short service description.").max(800),
+  deliverables: z11.union([z11.array(z11.string().trim().min(1).max(160)), z11.string().trim()]).optional().default([]).transform(
+    (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 12) : v.split(/[,\n;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12)
+  ),
+  idealCustomerProfile: z11.string().trim().max(600).optional().default(""),
+  targetOrgTypes: z11.union([z11.array(z11.string().trim().min(1).max(80)), z11.string().trim()]).optional().default([]).transform(
+    (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 14) : v.split(/[,\n;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 14)
+  ),
+  relevantIndustries: z11.union([z11.array(z11.string().trim().min(1).max(80)), z11.string().trim()]).optional().default([]).transform(
+    (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 12) : v.split(/[,\n;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12)
+  ),
+  decisionMakerRoles: z11.union([z11.array(z11.string().trim().min(1).max(80)), z11.string().trim()]).optional().default([]).transform(
+    (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 12) : v.split(/[,\n;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12)
+  ),
+  opportunitySignals: z11.union([z11.array(z11.string().trim().min(1).max(120)), z11.string().trim()]).optional().default([]).transform(
+    (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 12) : v.split(/[,\n;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12)
+  ),
+  exclusionCriteria: z11.union([z11.array(z11.string().trim().min(1).max(120)), z11.string().trim()]).optional().default([]).transform(
+    (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 12) : v.split(/[,\n;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12)
+  ),
+  queryTemplates: z11.union([z11.array(z11.string().trim().min(1).max(200)), z11.string().trim()]).optional().default([]).transform(
+    (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 8) : v.split(/[\n;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 8)
+  )
+});
+function buildCatalogResponse(customServices = []) {
+  const categories = [
+    ...SERVICE_CATEGORIES,
+    {
+      id: "custom_services",
+      code: "H",
+      name: "Custom Services",
+      description: "User-defined custom services saved for tailored organization discovery and qualification.",
+      defaultOrgTypes: ["startup", "saas", "tech_company", "devtools_api"],
+      defaultRoles: ["Founder", "CTO", "Head of Product", "Programme Director"]
+    }
+  ];
+  const normalizedCustom = customServices.map((cs) => ({
+    ...cs,
+    categoryId: cs.categoryId || "custom_services",
+    categoryName: cs.categoryName || "Custom Services",
+    isCustom: true
+  }));
+  return {
+    categories,
+    services: [...DEFAULT_SERVICE_CATALOGUE, ...normalizedCustom],
+    organizationTypes: ORGANIZATION_TYPE_OPTIONS.map(({ id, label }) => ({ id, label })),
+    portfolioSummary: PORTFOLIO_CAPABILITIES_SUMMARY
+  };
+}
+function customDocToServiceDefinition(doc) {
+  const id = doc.serviceId || `custom_${String(doc._id || doc.name.toLowerCase().replace(/[^a-z0-9]+/g, "_"))}`;
+  const customSignals = (doc.opportunitySignals || []).filter(Boolean).map((sig, idx) => ({
+    id: `${id}_sig_${idx}`,
+    label: sig,
+    description: `Custom commercial signal: ${sig}`,
+    patterns: sig.toLowerCase().split(/[\s,;/]+/).filter((w) => w.length >= 3),
+    weight: 16
+  }));
+  return {
+    id,
+    name: doc.name,
+    categoryId: doc.categoryId || "custom",
+    categoryName: doc.categoryName || "Custom Services",
+    description: doc.description,
+    deliverables: doc.deliverables || [],
+    idealCustomerProfile: doc.idealCustomerProfile || doc.description,
+    targetOrgTypes: doc.targetOrgTypes && doc.targetOrgTypes.length > 0 ? doc.targetOrgTypes : ["startup", "tech_company"],
+    relevantIndustries: doc.relevantIndustries || [],
+    decisionMakerRoles: doc.decisionMakerRoles && doc.decisionMakerRoles.length > 0 ? doc.decisionMakerRoles : ["Founder", "CTO", "Head of Product", "Programme Director"],
+    discoveryStrategies: [`Custom service search for ${doc.name}`],
+    queryTemplates: doc.queryTemplates && doc.queryTemplates.length > 0 ? doc.queryTemplates : [`${doc.name} {industry} {location} contact`, `{orgType} {location} ${doc.name}`],
+    opportunitySignals: customSignals.length > 0 ? customSignals : [SIGNALS.newProductLaunch, SIGNALS.hiringOrScaling],
+    exclusionCriteria: doc.exclusionCriteria || [],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredCategories: ["businesses"],
+    portfolioProofPoints: [],
+    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 },
+    isCustom: true
+  };
+}
+function resolveServicesForJob(selectedServiceIds = [], customServices = []) {
+  const byId = /* @__PURE__ */ new Map();
+  for (const s of DEFAULT_SERVICE_CATALOGUE) {
+    byId.set(s.id, s);
+  }
+  for (const cs of customServices) {
+    byId.set(cs.id, { ...cs, isCustom: true });
+  }
+  const resolved = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const id of selectedServiceIds) {
+    const svc = byId.get(id);
+    if (svc && !seen.has(svc.id)) {
+      seen.add(svc.id);
+      resolved.push(svc);
+    }
+  }
+  return resolved;
+}
+function suggestRolesForServices(services) {
+  const roles = /* @__PURE__ */ new Set();
+  for (const svc of services) {
+    for (const r of svc.decisionMakerRoles) {
+      roles.add(r);
+    }
+  }
+  return Array.from(roles);
+}
+function resolveOrgTypeLabel(idOrLabel) {
+  const match = ORGANIZATION_TYPE_OPTIONS.find(
+    (o) => o.id === idOrLabel || o.label.toLowerCase() === idOrLabel.toLowerCase()
+  );
+  return match ? match.label : idOrLabel;
+}
+function buildServiceDrivenQueries(params) {
+  const {
+    services,
+    industry = "",
+    locations = [],
+    targetOrgTypes = [],
+    targetRoles = [],
+    opportunitySignals = [],
+    notes = "",
+    round = 0,
+    executedQueries = []
+  } = params;
+  const executedSet = new Set(executedQueries.map((q) => q.trim().toLowerCase()));
+  const cleanLocations = locations.map((l) => l.trim()).filter((l) => l && l.toLowerCase() !== "global");
+  const locationCycle = cleanLocations.length > 0 ? cleanLocations : [""];
+  const orgLabels = targetOrgTypes.map(resolveOrgTypeLabel).filter(Boolean);
+  const roleCycle = targetRoles.length > 0 ? targetRoles : suggestRolesForServices(services);
+  const queries = [];
+  if (services.length === 0) {
+    const loc = locationCycle[0];
+    const rolesSnippet = roleCycle.slice(0, 3).join(" OR ");
+    const focus = notes ? ` ${notes}` : "";
+    const base = [
+      `${industry} organizations ${loc ? `in ${loc}` : ""}${focus} official website`.trim(),
+      `${industry} ${loc} ${rolesSnippet} contact email`.trim(),
+      `${industry} ${loc} leadership team about contact`.trim()
+    ];
+    return base.filter((q) => q && !executedSet.has(q.toLowerCase()));
+  }
+  for (let i = 0; i < services.length; i += 1) {
+    const svc = services[i];
+    const loc = locationCycle[(i + round) % locationCycle.length];
+    const orgTerm = orgLabels[(i + round) % Math.max(1, orgLabels.length)] || resolveOrgTypeLabel(svc.targetOrgTypes[0] || "tech_company");
+    const industryTerm = industry.trim() || svc.relevantIndustries[0] || "";
+    const roleTerm = roleCycle[(i + round) % Math.max(1, roleCycle.length)] || svc.decisionMakerRoles[0] || "Lead";
+    const signalTerm = opportunitySignals[(i + round) % Math.max(1, opportunitySignals.length)] || svc.opportunitySignals[0]?.label || "";
+    const template = svc.queryTemplates[(round + i) % svc.queryTemplates.length];
+    if (template) {
+      const rendered = template.replace(/\{industry\}/g, industryTerm).replace(/\{location\}/g, loc).replace(/\{orgType\}/g, orgTerm).replace(/\{role\}/g, roleTerm).replace(/\s+/g, " ").trim();
+      if (rendered && !executedSet.has(rendered.toLowerCase())) {
+        queries.push(rendered);
+      }
+    }
+    const secondary = [
+      industryTerm || orgTerm,
+      loc,
+      svc.name.split("&")[0]?.trim(),
+      signalTerm ? signalTerm.split(" ").slice(0, 3).join(" ") : roleTerm,
+      "contact"
+    ].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+    if (secondary && !executedSet.has(secondary.toLowerCase())) {
+      queries.push(secondary);
+    }
+  }
+  if (notes.trim()) {
+    const noteQuery = [industry || orgLabels[0] || services[0]?.name, locationCycle[0], notes.trim(), "official website"].filter(Boolean).join(" ").trim();
+    if (noteQuery && !executedSet.has(noteQuery.toLowerCase())) {
+      queries.push(noteQuery);
+    }
+  }
+  return Array.from(new Set(queries)).slice(0, 10);
+}
+function detectOrganizationTypes(text, configuredOrgTypes = []) {
+  const lower = text.toLowerCase();
+  const matched = /* @__PURE__ */ new Set();
+  for (const opt of ORGANIZATION_TYPE_OPTIONS) {
+    if (opt.keywords.some((kw) => lower.includes(kw))) {
+      matched.add(opt.id);
+    }
+  }
+  for (const customType of configuredOrgTypes) {
+    const clean = customType.trim().toLowerCase();
+    if (clean && !ORGANIZATION_TYPE_OPTIONS.some((o) => o.id === clean) && lower.includes(clean)) {
+      matched.add(customType.trim());
+    }
+  }
+  return Array.from(matched);
+}
+var HARD_NON_PROSPECT_PATTERNS = [
+  /\b(list of top \d+|best \d+ agencies|directory listing|job board|compare pricing|wikipedia|news aggregator|coupon code)\b/i
+];
+function extractSentenceAround(text, term) {
+  const lower = text.toLowerCase();
+  const idx = lower.indexOf(term.toLowerCase());
+  if (idx === -1) return "";
+  const start = Math.max(0, text.lastIndexOf(".", idx - 1) + 1);
+  const endPeriod = text.indexOf(".", idx + term.length);
+  const end = endPeriod !== -1 ? Math.min(text.length, endPeriod + 1) : Math.min(text.length, idx + 150);
+  return text.slice(start, end).replace(/\s+/g, " ").trim().slice(0, 220);
+}
+function evaluateOrganizationServices(input) {
+  const primaryUrl = input.pages[0]?.url || input.website || input.searchSourceUrl || "";
+  const corpusSegments = [
+    ...input.pages.map((p) => ({ text: `${p.title}
+${p.text}`, url: p.url })),
+    ...input.snippet ? [{ text: `${input.company} ${input.snippet}`, url: input.searchSourceUrl || primaryUrl }] : []
+  ];
+  const fullText = [input.company, input.businessSummary, ...corpusSegments.map((s) => s.text)].join("\n");
+  const fullLower = fullText.toLowerCase();
+  for (const pat of HARD_NON_PROSPECT_PATTERNS) {
+    if (pat.test(`${input.company} ${input.snippet}`) && input.crawledPagesCount <= 1) {
+      return {
+        qualificationStatus: "rejected",
+        rejectionReason: "Candidate appears to be a directory, listicle, or aggregator rather than an operating organization.",
+        organizationTypes: [],
+        serviceOpportunities: [],
+        overallRelevanceScore: 0,
+        summaryReason: "Rejected as directory/aggregator."
+      };
+    }
+  }
+  const detectedOrgTypes = detectOrganizationTypes(fullText, input.targetOrgTypes);
+  if (input.services.length === 0) {
+    return {
+      qualificationStatus: input.hasVerifiedOrPublishedEmail || input.decisionMakers.length > 0 && input.businessSummary ? "qualified" : "needs_review",
+      rejectionReason: "",
+      organizationTypes: detectedOrgTypes,
+      serviceOpportunities: [],
+      overallRelevanceScore: 0,
+      summaryReason: ""
+    };
+  }
+  const opportunities = [];
+  let maxExclusionsTriggered = 0;
+  for (const svc of input.services) {
+    const excludedBy = svc.exclusionCriteria.find((ex) => ex.trim() && fullLower.includes(ex.toLowerCase()));
+    if (excludedBy) {
+      maxExclusionsTriggered += 1;
+      continue;
+    }
+    const orgOverlap = svc.targetOrgTypes.filter((ot) => detectedOrgTypes.includes(ot));
+    const configuredOrgOverlap = (input.targetOrgTypes || []).filter((ot) => detectedOrgTypes.includes(ot));
+    const industryTokens = (input.industry || "").toLowerCase().split(/\s+/).filter((t) => t.length >= 3);
+    const serviceKeywords = [
+      ...svc.name.toLowerCase().split(/[\s,&/]+/),
+      ...svc.relevantIndustries.join(" ").toLowerCase().split(/[\s,&/]+/),
+      ...industryTokens
+    ].filter((w) => w.length >= 3 && !["and", "for", "the", "with"].includes(w));
+    const uniqueKw = Array.from(new Set(serviceKeywords));
+    const kwHits = uniqueKw.filter((kw) => fullLower.includes(kw));
+    let serviceFit = 0;
+    serviceFit += Math.min(16, orgOverlap.length * 8 + configuredOrgOverlap.length * 4);
+    serviceFit += Math.min(19, kwHits.length * 4);
+    const detectedSignals = [];
+    const seenSig = /* @__PURE__ */ new Set();
+    const allSignalDefs = [
+      ...svc.opportunitySignals,
+      ...(input.userOpportunitySignals || []).map((label, idx) => ({
+        id: `user_sig_${idx}`,
+        label,
+        description: label,
+        patterns: label.toLowerCase().split(/[\s,;/]+/).filter((w) => w.length >= 3),
+        weight: 14
+      }))
+    ];
+    let signalScore = 0;
+    for (const sig of allSignalDefs) {
+      if (seenSig.has(sig.label.toLowerCase())) continue;
+      const matchedTerms = [];
+      let foundUrl = primaryUrl;
+      let evidenceSnippet = "";
+      for (const seg of corpusSegments) {
+        const segLower = seg.text.toLowerCase();
+        const hits = sig.patterns.filter((pat) => segLower.includes(pat.toLowerCase()));
+        if (hits.length > 0) {
+          matchedTerms.push(...hits);
+          foundUrl = seg.url || foundUrl;
+          if (!evidenceSnippet) {
+            evidenceSnippet = extractSentenceAround(seg.text, hits[0]);
+          }
+        }
+      }
+      if (matchedTerms.length > 0) {
+        seenSig.add(sig.label.toLowerCase());
+        const uniqueTerms = Array.from(new Set(matchedTerms)).slice(0, 4);
+        detectedSignals.push({
+          signalId: sig.id,
+          label: sig.label,
+          evidenceSnippet: evidenceSnippet || `Matched published terms: ${uniqueTerms.join(", ")}`,
+          sourceUrl: foundUrl,
+          matchedTerms: uniqueTerms
+        });
+        signalScore += Math.min(14, sig.weight * 0.65 + uniqueTerms.length * 2);
+      }
+    }
+    signalScore = Math.min(30, Math.round(signalScore));
+    let orgCredibility = 0;
+    if (input.crawledPagesCount >= 2) orgCredibility += 6;
+    else if (input.crawledPagesCount === 1) orgCredibility += 3;
+    if (input.businessSummary.length >= 35) orgCredibility += 4;
+    if (input.hasPhoneOrContactPage) orgCredibility += 2;
+    const serviceRolePool = Array.from(
+      /* @__PURE__ */ new Set([...input.targetRoles || [], ...svc.decisionMakerRoles])
+    ).map((r) => r.toLowerCase());
+    const matchedRoleStrings = /* @__PURE__ */ new Set();
+    let bestDmScore = 0;
+    for (const dm of input.decisionMakers) {
+      if (dm.fullName && dm.role) {
+        const rLower = dm.role.toLowerCase();
+        const roleHit = serviceRolePool.some((target) => {
+          const toks = target.split(/\s+/).filter((t) => t.length >= 2);
+          return rLower.includes(target) || toks.length > 0 && toks.every((t) => rLower.includes(t));
+        });
+        if (roleHit) {
+          matchedRoleStrings.add(`${dm.fullName} (${dm.role})`);
+          bestDmScore = Math.max(bestDmScore, 13);
+        } else {
+          matchedRoleStrings.add(`${dm.fullName} (${dm.role})`);
+          bestDmScore = Math.max(bestDmScore, 8);
+        }
+      } else if (dm.fullName) {
+        bestDmScore = Math.max(bestDmScore, 5);
+      }
+    }
+    let contactScore = 0;
+    if (input.hasVerifiedOrPublishedEmail) contactScore = 10;
+    else if (input.hasAnyEmail) contactScore = 6;
+    else if (input.hasPhoneOrContactPage) contactScore = 3;
+    const commercialScore = Math.min(100, Math.round(serviceFit + signalScore + orgCredibility + bestDmScore + contactScore));
+    const evidenceConfidenceScore = Math.min(
+      100,
+      Math.round(
+        (input.crawledPagesCount >= 2 ? 30 : input.crawledPagesCount === 1 ? 15 : 5) + (input.hasVerifiedOrPublishedEmail ? 30 : input.hasAnyEmail ? 15 : 0) + (input.decisionMakers.length > 0 ? 20 : 0) + (detectedSignals.length >= 2 ? 20 : detectedSignals.length === 1 ? 10 : 0)
+      )
+    );
+    const hasStrongFit = serviceFit >= 12 || detectedSignals.length >= 1 && kwHits.length >= 1;
+    const hasContactOrPerson = input.hasVerifiedOrPublishedEmail || input.hasAnyEmail || input.decisionMakers.length > 0;
+    if (!hasStrongFit && detectedSignals.length === 0) {
+      continue;
+    }
+    let svcStatus = "rejected";
+    if (commercialScore >= 52 && hasStrongFit && hasContactOrPerson && input.crawledPagesCount >= 1) {
+      svcStatus = "qualified";
+    } else if (commercialScore >= 32 && (hasStrongFit || detectedSignals.length > 0)) {
+      svcStatus = "needs_review";
+    } else {
+      continue;
+    }
+    const orgLabelList = orgOverlap.map(resolveOrgTypeLabel);
+    const fitReasonParts = [
+      orgLabelList.length > 0 ? `Matches ${orgLabelList.join(", ")} profile` : "",
+      kwHits.length > 0 ? `Published focus aligns with ${kwHits.slice(0, 4).join(", ")}` : "",
+      detectedSignals.length > 0 ? `${detectedSignals.length} commercial signal${detectedSignals.length > 1 ? "s" : ""}: ${detectedSignals.map((s) => s.label).slice(0, 2).join("; ")}` : ""
+    ].filter(Boolean);
+    const explanation = fitReasonParts.join(". ") || `Organization aligns with ${svc.name} (${svc.categoryName}).`;
+    opportunities.push({
+      serviceId: svc.id,
+      serviceName: svc.name,
+      categoryId: svc.categoryId,
+      categoryName: svc.categoryName,
+      qualificationStatus: svcStatus,
+      fitScore: Math.min(100, Math.round(serviceFit / 35 * 100)),
+      commercialScore,
+      evidenceConfidenceScore,
+      fitReason: fitReasonParts[0] || `Fits ${svc.name} buyer profile`,
+      explanation,
+      opportunitySignals: detectedSignals.slice(0, 5),
+      matchedRoles: Array.from(matchedRoleStrings).slice(0, 5),
+      priority: commercialScore >= 72 ? "high" : commercialScore >= 52 ? "medium" : "low"
+    });
+  }
+  opportunities.sort((a, b) => b.commercialScore - a.commercialScore);
+  if (opportunities.length === 0) {
+    return {
+      qualificationStatus: "rejected",
+      rejectionReason: maxExclusionsTriggered > 0 ? "Matched exclusion criteria for selected services." : "No verifiable fit or commercial opportunity signal found for the selected services.",
+      organizationTypes: detectedOrgTypes,
+      serviceOpportunities: [],
+      overallRelevanceScore: 0,
+      summaryReason: "No qualified service match."
+    };
+  }
+  const hasQualifiedService = opportunities.some((o) => o.qualificationStatus === "qualified");
+  const orgStatus = hasQualifiedService && (input.hasVerifiedOrPublishedEmail || input.hasAnyEmail || input.decisionMakers.length > 0) ? "qualified" : "needs_review";
+  return {
+    qualificationStatus: orgStatus,
+    rejectionReason: orgStatus === "needs_review" ? "Plausible service fit detected, but missing verified public contact or decision-maker evidence." : "",
+    organizationTypes: detectedOrgTypes,
+    serviceOpportunities: opportunities,
+    overallRelevanceScore: opportunities[0].commercialScore,
+    summaryReason: `${opportunities.length} matching service(s): ${opportunities.slice(0, 3).map((o) => o.serviceName).join(", ")}`
+  };
+}
+
 // server/utils/leadResearcher.ts
-var createResearchJobSchema = z11.object({
-  industry: z11.string().trim().min(2, "Enter a target industry (at least 2 characters).").max(120),
-  location: z11.string().trim().min(2, "Enter a target location (at least 2 characters).").max(120),
-  targetRoles: z11.union([z11.array(z11.string().trim().min(1).max(80)), z11.string().trim()]).transform((val) => {
+var stringListTransform = (maxItems = 25) => z12.union([z12.array(z12.string().trim().min(1).max(120)), z12.string().trim()]).optional().default([]).transform((val) => {
+  const list = Array.isArray(val) ? val : val.split(/[,;|\n]+/);
+  return Array.from(new Set(list.map((item) => item.trim()).filter(Boolean))).slice(0, maxItems);
+});
+var createResearchJobSchema = z12.object({
+  industry: z12.string().trim().max(120).optional().default(""),
+  location: z12.string().trim().max(120).optional().default(""),
+  locations: stringListTransform(12),
+  isGlobal: z12.boolean().optional().default(false),
+  selectedServiceIds: z12.array(z12.string().trim().min(1).max(120)).max(40).optional().default([]),
+  targetOrgTypes: stringListTransform(20),
+  opportunitySignals: stringListTransform(20),
+  customServices: z12.array(createCustomServiceSchema).max(20).optional().default([]),
+  targetRoles: z12.union([z12.array(z12.string().trim().min(1).max(80)), z12.string().trim()]).optional().default([]).transform((val) => {
     const list = Array.isArray(val) ? val : val.split(/[,;|\n]+/);
-    const cleaned = Array.from(
-      new Set(list.map((item) => item.trim()).filter(Boolean))
-    ).slice(0, 10);
-    return cleaned;
-  }).refine((roles) => roles.length >= 1, "Enter at least one target decision-maker role."),
-  desiredCount: z11.coerce.number().int().min(1).max(30).default(10),
-  notes: z11.string().trim().max(400).optional().default(""),
-  enrichmentMode: z11.enum(["deterministic", "hybrid", "ai"]).optional(),
-  category: z11.enum(DISCOVERY_CATEGORIES2).optional().default("businesses"),
-  runImmediately: z11.boolean().optional().default(true)
+    return Array.from(new Set(list.map((item) => item.trim()).filter(Boolean))).slice(0, 18);
+  }),
+  desiredCount: z12.coerce.number().int().min(1).max(30).default(10),
+  notes: z12.string().trim().max(400).optional().default(""),
+  enrichmentMode: z12.enum(["deterministic", "hybrid", "ai"]).optional(),
+  category: z12.enum(DISCOVERY_CATEGORIES2).optional().default("businesses"),
+  runImmediately: z12.boolean().optional().default(true)
+}).superRefine((data, ctx) => {
+  const hasServices = data.selectedServiceIds.length > 0 || data.customServices.length > 0;
+  const hasIndustry = data.industry.trim().length >= 2;
+  const hasOrgTypes = data.targetOrgTypes.length > 0;
+  if (!hasServices && !hasIndustry && !hasOrgTypes) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Select at least one service, target organization type, or industry.",
+      path: ["industry"]
+    });
+  }
+  const hasLocation = data.isGlobal || data.location.trim().length >= 2 || data.locations.length > 0;
+  if (!hasLocation) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Enter a target location or choose Global discovery.",
+      path: ["location"]
+    });
+  }
+  if (!hasServices && data.targetRoles.length === 0) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Enter at least one target decision-maker role.",
+      path: ["targetRoles"]
+    });
+  }
 });
-var updateProspectSchema = z11.object({
-  fullName: z11.string().trim().max(160).optional(),
-  role: z11.string().trim().max(160).optional(),
-  email: z11.string().trim().toLowerCase().max(254).optional().refine((v) => !v || z11.string().email().safeParse(v).success, "Invalid email format."),
-  reviewStatus: z11.enum(["pending", "approved", "rejected"]).optional(),
-  draftSubject: z11.string().trim().max(250).optional(),
-  draftText: z11.string().max(15e3).optional()
+var updateProspectSchema = z12.object({
+  fullName: z12.string().trim().max(160).optional(),
+  role: z12.string().trim().max(160).optional(),
+  email: z12.string().trim().toLowerCase().max(254).optional().refine((v) => !v || z12.string().email().safeParse(v).success, "Invalid email format."),
+  reviewStatus: z12.enum(["pending", "approved", "rejected"]).optional(),
+  qualificationStatus: z12.enum(["qualified", "needs_review", "rejected"]).optional(),
+  draftSubject: z12.string().trim().max(250).optional(),
+  draftText: z12.string().max(15e3).optional()
 });
-var generateResearchEmailsSchema = z11.object({
-  prospectIds: z11.array(z11.string().trim().min(1)).min(1, "Select at least one prospect to generate emails.").max(30),
-  tone: z11.enum(AI_WRITING_TONES).optional().default("professional"),
-  length: z11.enum(AI_EMAIL_LENGTHS).optional().default("short"),
-  objective: z11.string().trim().max(600).optional().default(""),
-  instructions: z11.string().trim().max(600).optional().default(""),
-  useSenderProfile: z11.boolean().optional().default(true),
-  includeWritingSamples: z11.boolean().optional().default(true),
-  regenerate: z11.boolean().optional().default(false)
+var generateResearchEmailsSchema = z12.object({
+  prospectIds: z12.array(z12.string().trim().min(1)).min(1, "Select at least one prospect to generate emails.").max(30),
+  tone: z12.enum(AI_WRITING_TONES).optional().default("professional"),
+  length: z12.enum(AI_EMAIL_LENGTHS).optional().default("short"),
+  objective: z12.string().trim().max(600).optional().default(""),
+  instructions: z12.string().trim().max(600).optional().default(""),
+  useSenderProfile: z12.boolean().optional().default(true),
+  includeWritingSamples: z12.boolean().optional().default(true),
+  regenerate: z12.boolean().optional().default(false)
 });
-var importResearchProspectsSchema = z11.object({
-  prospectIds: z11.array(z11.string().trim().min(1)).min(1, "Select at least one approved prospect to import.").max(30),
-  allowInferredEmails: z11.boolean().optional().default(false),
-  createDraftCampaign: z11.boolean().optional().default(false),
-  campaignName: z11.string().trim().max(160).optional().default(""),
-  mailboxId: z11.string().trim().max(64).optional().default("")
+var importResearchProspectsSchema = z12.object({
+  prospectIds: z12.array(z12.string().trim().min(1)).min(1, "Select at least one approved prospect to import.").max(30),
+  allowInferredEmails: z12.boolean().optional().default(false),
+  createDraftCampaign: z12.boolean().optional().default(false),
+  campaignName: z12.string().trim().max(160).optional().default(""),
+  mailboxId: z12.string().trim().max(64).optional().default("")
 });
 var ResearchBatchPauseError = class extends Error {
   constructor(message, code, options = {}) {
@@ -12316,8 +13416,15 @@ var COMMON_PROSPECT_PATHS = [
   "/our-team",
   "/team",
   "/people",
+  "/developers",
+  "/docs",
+  "/community",
+  "/events",
+  "/speakers",
+  "/programmes",
   "/services",
   "/solutions",
+  "/careers",
   "/author",
   "/profile"
 ];
@@ -12359,10 +13466,13 @@ function extractSameOriginContactLinks(html, baseUrl, maxLinks = 7) {
     const combined = `${pathAndQuery} ${anchorText}`;
     let score = 0;
     if (/\b(contact|contact-us|get-in-touch|reach-us|inquiry)\b/.test(combined)) score += 12;
-    if (/\b(team|leadership|founders|people|staff|management|our-team|executives|partners|author|profile)\b/.test(combined)) {
+    if (/\b(team|leadership|founders|people|staff|management|our-team|executives|partners|author|profile|organizers)\b/.test(combined)) {
       score += 10;
     }
-    if (/\b(about|about-us|company|who-we-are|overview)\b/.test(combined)) score += 7;
+    if (/\b(developers|docs|documentation|api|sdk|community|events|hackathon|speakers|programmes|programs|training|workshops)\b/.test(combined)) {
+      score += 8;
+    }
+    if (/\b(about|about-us|company|who-we-are|overview|careers)\b/.test(combined)) score += 7;
     if (/\b(services|solutions|practice|locations|offices)\b/.test(combined)) score += 5;
     if (score > 0) {
       seen.add(urlKey);
@@ -12724,18 +13834,18 @@ ${pageSnippet}`);
   }
   return summary;
 }
-var nullableTrimmedString = (maxLen) => z11.string().nullable().optional().transform((val) => typeof val === "string" ? val.trim().slice(0, maxLen) : "");
-var aiBatchOutputSchema = z11.object({
-  prospects: z11.array(
-    z11.object({
-      candidateIndex: z11.coerce.number().int().min(0),
-      isRelevantBusiness: z11.boolean().default(true),
+var nullableTrimmedString = (maxLen) => z12.string().nullable().optional().transform((val) => typeof val === "string" ? val.trim().slice(0, maxLen) : "");
+var aiBatchOutputSchema = z12.object({
+  prospects: z12.array(
+    z12.object({
+      candidateIndex: z12.coerce.number().int().min(0),
+      isRelevantBusiness: z12.boolean().default(true),
       company: nullableTrimmedString(160),
       businessSummary: nullableTrimmedString(900),
       location: nullableTrimmedString(160),
       fullName: nullableTrimmedString(160),
       role: nullableTrimmedString(160),
-      email: z11.string().nullable().optional().transform(
+      email: z12.string().nullable().optional().transform(
         (val) => typeof val === "string" ? val.trim().toLowerCase().slice(0, 254) : ""
       ),
       linkedinUrl: nullableTrimmedString(500),
@@ -13555,6 +14665,38 @@ ${JSON.stringify(promptPayload, null, 2)}
       ...detExtras.contacts.socialLinks,
       ...verifiedLinkedIn.value ? { linkedin: verifiedLinkedIn.value } : {}
     };
+    const resolvedServices = getJobResolvedServices(job);
+    const decisionMakers = buildProspectDecisionMakers({
+      det: detExtras,
+      primaryEmail: finalEmail,
+      primaryEmailConfidence: finalEmailConfidence,
+      primaryEmailVerification: emailVerification,
+      resolvedServices,
+      fallbackFullName: verifiedName.value,
+      fallbackRole: verifiedRole.value,
+      fallbackLinkedIn: verifiedLinkedIn.value,
+      fallbackSourceUrl: verifiedName.evidence.sourceUrl || ev.candidate.website
+    });
+    const evalSummary = evaluateOrganizationServices({
+      company: companyName,
+      domain: ev.candidate.domain,
+      website: ev.crawl?.website || ev.candidate.website,
+      businessSummary: verifiedSummary.value,
+      pages: buildDeterministicCandidatePages(ev),
+      snippet: ev.candidate.snippet,
+      searchSourceUrl: ev.candidate.searchSourceUrl,
+      decisionMakers,
+      hasVerifiedOrPublishedEmail: finalEmailConfidence === "verified_published" || finalEmailConfidence === "published_generic",
+      hasAnyEmail: Boolean(finalEmail),
+      hasPhoneOrContactPage: Boolean(detExtras.preferredPhone?.phone) || detExtras.contacts.contactPageUrls.length > 0,
+      crawledPagesCount: ev.crawl?.crawledUrls?.length || 0,
+      services: resolvedServices,
+      targetOrgTypes: job.query.targetOrgTypes || [],
+      targetRoles: job.query.targetRoles || [],
+      userOpportunitySignals: job.query.opportunitySignals || [],
+      industry: job.query.industry
+    });
+    const finalScore = resolvedServices.length > 0 && evalSummary.overallRelevanceScore > 0 ? Math.round(evalSummary.overallRelevanceScore * 0.65 + relevance.score * 0.35) : relevance.score;
     extracted.push({
       company: companyName,
       domain: ev.candidate.domain,
@@ -13562,6 +14704,11 @@ ${JSON.stringify(promptPayload, null, 2)}
       location: verifiedLocation.value,
       website: ev.crawl?.website || ev.candidate.website,
       businessSummary: verifiedSummary.value,
+      organizationTypes: evalSummary.organizationTypes,
+      qualificationStatus: evalSummary.qualificationStatus,
+      rejectionReason: evalSummary.rejectionReason,
+      serviceOpportunities: evalSummary.serviceOpportunities,
+      decisionMakers,
       fullName: verifiedName.value,
       firstName,
       lastName,
@@ -13573,7 +14720,7 @@ ${JSON.stringify(promptPayload, null, 2)}
       emailVerification,
       fieldEvidence,
       evidenceConfidence,
-      relevanceScore: relevance.score,
+      relevanceScore: finalScore,
       relevanceBreakdown: relevance.breakdown,
       sourceUrls: ev.allSourceUrls,
       linkedinUrl: verifiedLinkedIn.value,
@@ -13581,7 +14728,7 @@ ${JSON.stringify(promptPayload, null, 2)}
       sourceAdapter: ev.candidate.sourceAdapter || "web_search",
       enrichmentModeUsed: "ai",
       ...ev.candidate.channelMeta ? { channelMeta: ev.candidate.channelMeta } : {},
-      relevanceNotes: item.relevanceNotes || ""
+      relevanceNotes: (evalSummary.summaryReason ? `${evalSummary.summaryReason} \xB7 ${item.relevanceNotes || ""}` : item.relevanceNotes || "").slice(0, 580)
     });
   }
   return extracted;
@@ -13759,6 +14906,78 @@ async function resolveDeterministicEmailWithVerification(det, ev, seenEmails, em
     foundOnUrl: ""
   };
 }
+function getJobResolvedServices(job) {
+  const embeddedCustom = (job.query.customServices || []).map(
+    (cs) => customDocToServiceDefinition(cs)
+  );
+  return resolveServicesForJob(job.query.selectedServiceIds || [], embeddedCustom);
+}
+function buildProspectDecisionMakers(params) {
+  const {
+    det,
+    primaryEmail,
+    primaryEmailConfidence,
+    primaryEmailVerification,
+    resolvedServices,
+    fallbackFullName = "",
+    fallbackRole = "",
+    fallbackLinkedIn = "",
+    fallbackSourceUrl = ""
+  } = params;
+  const list = [];
+  const seenNames = /* @__PURE__ */ new Set();
+  const matchServicesForRole = (role) => {
+    if (!role || resolvedServices.length === 0) return [];
+    const rLower = role.toLowerCase();
+    return resolvedServices.filter(
+      (svc) => svc.decisionMakerRoles.some((target) => {
+        const tLower = target.toLowerCase();
+        const toks = tLower.split(/\s+/).filter((t) => t.length >= 2);
+        return rLower.includes(tLower) || toks.length > 0 && toks.every((t) => rLower.includes(t));
+      })
+    ).map((s) => s.id);
+  };
+  for (const cand of det.identity.candidates.slice(0, 6)) {
+    const key = cand.fullName.toLowerCase().trim();
+    if (!key || seenNames.has(key)) continue;
+    seenNames.add(key);
+    const parts = splitNameParts(cand.fullName);
+    const personalEmail = cand.email || "";
+    const hasPersonalEmail = Boolean(personalEmail);
+    const fallbackMatchesThisPerson = !hasPersonalEmail && primaryEmail && primaryEmailConfidence === "verified_published" && list.length === 0 && det.identity.candidates.length === 1;
+    const assignedEmail = hasPersonalEmail ? personalEmail : fallbackMatchesThisPerson ? primaryEmail : "";
+    list.push({
+      fullName: cand.fullName,
+      firstName: parts.firstName,
+      lastName: parts.lastName,
+      role: cand.role || "",
+      email: assignedEmail,
+      emailConfidence: assignedEmail ? isRoleBasedEmail(assignedEmail) ? "published_generic" : "verified_published" : "not_found",
+      ...assignedEmail && assignedEmail === primaryEmail ? { emailVerification: primaryEmailVerification } : {},
+      linkedinUrl: cand.linkedinUrl || "",
+      sourceUrl: cand.sourceUrl || "",
+      extractionMethod: cand.extractionMethod || "",
+      matchedServiceIds: matchServicesForRole(cand.role || "")
+    });
+  }
+  if (list.length === 0 && fallbackFullName.trim()) {
+    const parts = splitNameParts(fallbackFullName);
+    list.push({
+      fullName: fallbackFullName.trim(),
+      firstName: parts.firstName,
+      lastName: parts.lastName,
+      role: fallbackRole.trim(),
+      email: primaryEmail,
+      emailConfidence: primaryEmailConfidence,
+      emailVerification: primaryEmailVerification,
+      linkedinUrl: fallbackLinkedIn,
+      sourceUrl: fallbackSourceUrl,
+      extractionMethod: "verified_primary_contact",
+      matchedServiceIds: matchServicesForRole(fallbackRole)
+    });
+  }
+  return list;
+}
 async function enrichCandidateDeterministically(job, ev, seenEmails, modeLabel, deps) {
   const crawlLen = (ev.crawl?.extractedText || "").trim().length;
   const snippetLen = (ev.candidate.snippet || "").trim().length;
@@ -13840,12 +15059,44 @@ async function enrichCandidateDeterministically(job, ev, seenEmails, modeLabel, 
     emailConfidence: emailResolved.emailConfidence,
     ev
   });
+  const resolvedServices = getJobResolvedServices(job);
+  const decisionMakers = buildProspectDecisionMakers({
+    det,
+    primaryEmail: emailResolved.email,
+    primaryEmailConfidence: emailResolved.emailConfidence,
+    primaryEmailVerification: emailResolved.emailVerification,
+    resolvedServices,
+    fallbackFullName: fullName,
+    fallbackRole: role,
+    fallbackLinkedIn: linkedinUrl,
+    fallbackSourceUrl: det.registry.fullName.sourceUrl || ev.candidate.website
+  });
+  const evalSummary = evaluateOrganizationServices({
+    company: companyName,
+    domain: ev.candidate.domain,
+    website: ev.crawl?.website || ev.candidate.website,
+    businessSummary,
+    pages: pages.map((p) => ({ url: p.url, title: p.title, text: p.text })),
+    snippet: ev.candidate.snippet,
+    searchSourceUrl: ev.candidate.searchSourceUrl,
+    decisionMakers,
+    hasVerifiedOrPublishedEmail: emailResolved.emailConfidence === "verified_published" || emailResolved.emailConfidence === "published_generic",
+    hasAnyEmail: Boolean(emailResolved.email),
+    hasPhoneOrContactPage: Boolean(det.preferredPhone?.phone) || det.contacts.contactPageUrls.length > 0,
+    crawledPagesCount: ev.crawl?.crawledUrls?.length || 0,
+    services: resolvedServices,
+    targetOrgTypes: job.query.targetOrgTypes || [],
+    targetRoles: job.query.targetRoles || [],
+    userOpportunitySignals: job.query.opportunitySignals || [],
+    industry: job.query.industry
+  });
+  const finalRelevanceScore = resolvedServices.length > 0 && evalSummary.overallRelevanceScore > 0 ? Math.round(evalSummary.overallRelevanceScore * 0.65 + relevance.score * 0.35) : relevance.score;
   const socialLinks = {
     ...det.contacts.socialLinks,
     ...ev.candidate.channelMeta?.channelUrl && !det.contacts.socialLinks.youtube ? { youtube: ev.candidate.channelMeta.channelUrl } : {}
   };
   const relevanceNotesParts = [
-    `Deterministic enrichment (${modeLabel})`,
+    evalSummary.summaryReason || `Deterministic enrichment (${modeLabel})`,
     ev.candidate.channelMeta?.subscriberCount != null ? `YouTube subscribers: ${ev.candidate.channelMeta.subscriberCount.toLocaleString()}` : "",
     det.contacts.contactPageUrls.length > 0 ? `Contact page: ${det.contacts.contactPageUrls[0]}` : ""
   ].filter(Boolean);
@@ -13859,6 +15110,11 @@ async function enrichCandidateDeterministically(job, ev, seenEmails, modeLabel, 
       location,
       website: ev.crawl?.website || ev.candidate.website,
       businessSummary,
+      organizationTypes: evalSummary.organizationTypes,
+      qualificationStatus: evalSummary.qualificationStatus,
+      rejectionReason: evalSummary.rejectionReason,
+      serviceOpportunities: evalSummary.serviceOpportunities,
+      decisionMakers,
       fullName,
       firstName,
       lastName,
@@ -13870,7 +15126,7 @@ async function enrichCandidateDeterministically(job, ev, seenEmails, modeLabel, 
       emailVerification: emailResolved.emailVerification,
       fieldEvidence,
       evidenceConfidence,
-      relevanceScore: relevance.score,
+      relevanceScore: finalRelevanceScore,
       relevanceBreakdown: relevance.breakdown,
       sourceUrls: ev.allSourceUrls,
       linkedinUrl,
@@ -13909,7 +15165,7 @@ async function runHybridBatchProspects(job, evidenceBatch, deps) {
   for (const ev of evidenceBatch) {
     const enriched = await enrichCandidateDeterministically(job, ev, seenEmails, "hybrid", deps);
     if (enriched) {
-      deterministicItems.push({ ev, prospect: enriched.prospect });
+      deterministicItems.push({ ev, det: enriched.det, prospect: enriched.prospect });
     }
   }
   if (deterministicItems.length === 0) return [];
@@ -13937,7 +15193,7 @@ async function runHybridBatchProspects(job, evidenceBatch, deps) {
     return deterministicItems.map((item) => item.prospect);
   }
   const aiByDomain = new Map(aiResults.map((r) => [r.domain.toLowerCase(), r]));
-  return deterministicItems.map(({ ev, prospect }) => {
+  return deterministicItems.map(({ ev, det, prospect }) => {
     const aiMatch = aiByDomain.get(prospect.domain.toLowerCase());
     if (!aiMatch) return prospect;
     const mergedFieldEvidence = {
@@ -13996,6 +15252,49 @@ async function runHybridBatchProspects(job, evidenceBatch, deps) {
       emailConfidence,
       ev
     });
+    const resolvedServices = getJobResolvedServices(job);
+    const decisionMakers = buildProspectDecisionMakers({
+      det,
+      primaryEmail: email,
+      primaryEmailConfidence: emailConfidence,
+      primaryEmailVerification: emailVerification || {
+        status: "unavailable",
+        domain: ev.candidate.domain,
+        syntaxValid: false,
+        isDisposable: false,
+        isRoleBased: false,
+        dnsStatus: "skipped",
+        hasMx: false,
+        mxHosts: [],
+        note: ""
+      },
+      resolvedServices,
+      fallbackFullName: fullName,
+      fallbackRole: role,
+      fallbackLinkedIn: linkedinUrl,
+      fallbackSourceUrl: mergedFieldEvidence.fullName.sourceUrl || ev.candidate.website
+    });
+    const pages = buildDeterministicCandidatePages(ev);
+    const evalSummary = evaluateOrganizationServices({
+      company: prospect.company,
+      domain: ev.candidate.domain,
+      website: prospect.website,
+      businessSummary,
+      pages: pages.map((p) => ({ url: p.url, title: p.title, text: p.text })),
+      snippet: ev.candidate.snippet,
+      searchSourceUrl: ev.candidate.searchSourceUrl,
+      decisionMakers,
+      hasVerifiedOrPublishedEmail: emailConfidence === "verified_published" || emailConfidence === "published_generic",
+      hasAnyEmail: Boolean(email),
+      hasPhoneOrContactPage: Boolean(prospect.phone) || det.contacts.contactPageUrls.length > 0,
+      crawledPagesCount: ev.crawl?.crawledUrls?.length || 0,
+      services: resolvedServices,
+      targetOrgTypes: job.query.targetOrgTypes || [],
+      targetRoles: job.query.targetRoles || [],
+      userOpportunitySignals: job.query.opportunitySignals || [],
+      industry: job.query.industry
+    });
+    const finalRelevanceScore = resolvedServices.length > 0 && evalSummary.overallRelevanceScore > 0 ? Math.round(evalSummary.overallRelevanceScore * 0.65 + relevance.score * 0.35) : relevance.score;
     return {
       ...prospect,
       fullName,
@@ -14011,10 +15310,15 @@ async function runHybridBatchProspects(job, evidenceBatch, deps) {
       emailVerification,
       fieldEvidence: mergedFieldEvidence,
       evidenceConfidence,
-      relevanceScore: relevance.score,
+      organizationTypes: evalSummary.organizationTypes,
+      qualificationStatus: evalSummary.qualificationStatus,
+      rejectionReason: evalSummary.rejectionReason,
+      serviceOpportunities: evalSummary.serviceOpportunities,
+      decisionMakers,
+      relevanceScore: finalRelevanceScore,
       relevanceBreakdown: relevance.breakdown,
       enrichmentModeUsed: "hybrid",
-      relevanceNotes: aiMatch.relevanceNotes || prospect.relevanceNotes
+      relevanceNotes: evalSummary.summaryReason || aiMatch.relevanceNotes || prospect.relevanceNotes
     };
   });
 }
@@ -14138,7 +15442,31 @@ async function annotateProspectDuplicates(prospects) {
 var activeResearchWorkers = /* @__PURE__ */ new Map();
 var WORKER_LEASE_MS2 = 9e4;
 var DEFAULT_MAX_SEARCH_BUDGET = 8;
+function hasMultiServiceConfig(job) {
+  return (job.query.selectedServiceIds?.length || 0) > 0 || (job.query.customServices?.length || 0) > 0;
+}
+function countQualifiedOrganizations(prospects) {
+  return prospects.filter((p) => p.qualificationStatus === "qualified").length;
+}
 function buildSearchQueriesForJob(query) {
+  const embeddedCustom = (query.customServices || []).map(
+    (cs) => customDocToServiceDefinition(cs)
+  );
+  const resolvedServices = resolveServicesForJob(query.selectedServiceIds || [], embeddedCustom);
+  const useMultiService = resolvedServices.length > 0 || (query.targetOrgTypes?.length || 0) > 0 || Boolean(query.isGlobal) || (query.locations?.length || 0) > 1;
+  if (useMultiService) {
+    const locations = query.isGlobal ? [] : query.locations && query.locations.length > 0 ? query.locations : query.location ? [query.location] : [];
+    return buildServiceDrivenQueries({
+      services: resolvedServices,
+      industry: query.industry,
+      locations,
+      targetOrgTypes: query.targetOrgTypes || [],
+      targetRoles: query.targetRoles || [],
+      opportunitySignals: query.opportunitySignals || [],
+      notes: query.notes || "",
+      round: 0
+    });
+  }
   const rolesSnippet = query.targetRoles.slice(0, 3).join(" OR ");
   const focus = query.notes ? ` ${query.notes}` : "";
   return [
@@ -14148,6 +15476,25 @@ function buildSearchQueriesForJob(query) {
   ];
 }
 function buildTopUpSearchQueries(query, executedQueries, topUpRound) {
+  const embeddedCustom = (query.customServices || []).map(
+    (cs) => customDocToServiceDefinition(cs)
+  );
+  const resolvedServices = resolveServicesForJob(query.selectedServiceIds || [], embeddedCustom);
+  const useMultiService = resolvedServices.length > 0 || (query.targetOrgTypes?.length || 0) > 0 || Boolean(query.isGlobal) || (query.locations?.length || 0) > 1;
+  if (useMultiService) {
+    const locations = query.isGlobal ? [] : query.locations && query.locations.length > 0 ? query.locations : query.location ? [query.location] : [];
+    return buildServiceDrivenQueries({
+      services: resolvedServices,
+      industry: query.industry,
+      locations,
+      targetOrgTypes: query.targetOrgTypes || [],
+      targetRoles: query.targetRoles || [],
+      opportunitySignals: query.opportunitySignals || [],
+      notes: query.notes || "",
+      round: topUpRound + 1,
+      executedQueries
+    });
+  }
   const executedSet = new Set(executedQueries.map((q) => q.trim().toLowerCase()));
   const primaryRole = query.targetRoles[0] || "Founder";
   const secondaryRole = query.targetRoles[1] || "Managing Partner";
@@ -14174,9 +15521,38 @@ function recomputeJobCounts(job) {
     if (p.domain) uniqueCompanyDomains.add(p.domain);
   }
   job.progress.companiesDiscoveredCount = uniqueCompanyDomains.size;
-  job.progress.decisionMakersFoundCount = prospects.filter(
-    (p) => Boolean(p.fullName && p.fullName.trim())
+  const rejectedCount = job.progress.organizationsRejected || 0;
+  job.progress.organizationsIdentified = Math.max(
+    job.progress.organizationsIdentified || 0,
+    uniqueCompanyDomains.size,
+    prospects.length + rejectedCount
+  );
+  job.progress.organizationsNeedsReview = prospects.filter(
+    (p) => p.qualificationStatus === "needs_review"
   ).length;
+  job.progress.qualifiedOrganizationsCount = prospects.filter(
+    (p) => p.qualificationStatus === "qualified"
+  ).length;
+  job.progress.serviceOpportunitiesCount = prospects.reduce(
+    (sum, p) => sum + (p.serviceOpportunities?.length || 0),
+    0
+  );
+  let dmCount = 0;
+  let publicContacts = 0;
+  for (const p of prospects) {
+    if (p.decisionMakers && p.decisionMakers.length > 0) {
+      dmCount += p.decisionMakers.filter((dm) => Boolean(dm.fullName && dm.fullName.trim())).length;
+    } else if (p.fullName && p.fullName.trim()) {
+      dmCount += 1;
+    }
+    const dmEmails = (p.decisionMakers || []).map((dm) => dm.email?.trim().toLowerCase()).filter((e) => Boolean(e));
+    const hasPrimaryVerified = p.emailConfidence === "verified_published" || p.emailConfidence === "published_generic";
+    if (hasPrimaryVerified || dmEmails.length > 0 || Boolean(p.phone)) {
+      publicContacts += Math.max(1, new Set([p.email?.toLowerCase(), ...dmEmails].filter(Boolean)).size);
+    }
+  }
+  job.progress.decisionMakersFoundCount = dmCount;
+  job.progress.publicContactsCount = publicContacts;
   job.progress.verifiedEmailCount = prospects.filter(
     (p) => p.emailConfidence === "verified_published" || p.emailConfidence === "published_generic"
   ).length;
@@ -14193,11 +15569,66 @@ async function createLeadResearchJob(rawInput, deps = {}) {
   const data = parsed.data;
   const resolvedMode = data.enrichmentMode ?? deps.enrichmentMode ?? env.researchEnrichmentMode;
   const resolvedCategory = data.category ?? "businesses";
+  const inlineCustomDefs = (data.customServices || []).map(
+    (cs) => customDocToServiceDefinition({
+      serviceId: cs.serviceId,
+      name: cs.name,
+      categoryId: cs.categoryId,
+      categoryName: cs.categoryName,
+      description: cs.description,
+      deliverables: cs.deliverables,
+      idealCustomerProfile: cs.idealCustomerProfile,
+      targetOrgTypes: cs.targetOrgTypes,
+      relevantIndustries: cs.relevantIndustries,
+      decisionMakerRoles: cs.decisionMakerRoles,
+      opportunitySignals: cs.opportunitySignals,
+      exclusionCriteria: cs.exclusionCriteria,
+      queryTemplates: cs.queryTemplates
+    })
+  );
+  let dbCustomDefs = [];
+  if (data.selectedServiceIds.length > 0 && getDatabaseStatus().connected) {
+    const dbCustomDocs = await CustomResearchService.find({
+      serviceId: { $in: data.selectedServiceIds }
+    }).lean();
+    dbCustomDefs = dbCustomDocs.map((doc) => customDocToServiceDefinition(doc));
+  }
+  const mergedCustomById = /* @__PURE__ */ new Map();
+  for (const def of [...dbCustomDefs, ...inlineCustomDefs]) {
+    mergedCustomById.set(def.id, def);
+  }
+  const customServiceDefs = Array.from(mergedCustomById.values());
+  const resolvedServices = resolveServicesForJob(data.selectedServiceIds, customServiceDefs);
+  const resolvedLocations = data.isGlobal ? ["Global"] : data.locations.length > 0 ? data.locations : data.location.trim() ? [data.location.trim()] : [];
+  const resolvedLocationDisplay = data.isGlobal ? "Global" : data.location.trim() || resolvedLocations.join(", ");
+  const resolvedRoles = data.targetRoles.length > 0 ? data.targetRoles : resolvedServices.length > 0 ? suggestRolesForServices(resolvedServices) : ["Founder", "Director"];
+  const resolvedIndustry = data.industry.trim() || (resolvedServices.length > 0 ? resolvedServices.slice(0, 2).map((s) => s.name).join(" + ").slice(0, 115) : data.targetOrgTypes.slice(0, 2).map(resolveOrgTypeLabel).join(", ") || "Organizations");
+  const storedCustomServices = customServiceDefs.map((s) => ({
+    serviceId: s.id,
+    name: s.name,
+    categoryId: s.categoryId,
+    categoryName: s.categoryName,
+    description: s.description,
+    deliverables: s.deliverables,
+    idealCustomerProfile: s.idealCustomerProfile,
+    targetOrgTypes: s.targetOrgTypes,
+    relevantIndustries: s.relevantIndustries,
+    decisionMakerRoles: s.decisionMakerRoles,
+    opportunitySignals: s.opportunitySignals.map((sig) => sig.label),
+    exclusionCriteria: s.exclusionCriteria,
+    queryTemplates: s.queryTemplates
+  }));
   const job = await LeadResearchJob.create({
     query: {
-      industry: data.industry,
-      location: data.location,
-      targetRoles: data.targetRoles,
+      industry: resolvedIndustry,
+      location: resolvedLocationDisplay,
+      locations: resolvedLocations,
+      isGlobal: Boolean(data.isGlobal),
+      selectedServiceIds: data.selectedServiceIds,
+      targetOrgTypes: data.targetOrgTypes,
+      opportunitySignals: data.opportunitySignals,
+      customServices: storedCustomServices,
+      targetRoles: resolvedRoles,
       desiredCount: data.desiredCount,
       notes: data.notes,
       enrichmentMode: resolvedMode,
@@ -14208,6 +15639,12 @@ async function createLeadResearchJob(rawInput, deps = {}) {
       totalTarget: data.desiredCount,
       discoveredCount: 0,
       companiesDiscoveredCount: 0,
+      organizationsIdentified: 0,
+      organizationsRejected: 0,
+      organizationsNeedsReview: 0,
+      qualifiedOrganizationsCount: 0,
+      serviceOpportunitiesCount: 0,
+      publicContactsCount: 0,
       decisionMakersFoundCount: 0,
       verifiedEmailCount: 0,
       importedCount: 0,
@@ -14315,7 +15752,7 @@ async function performModularDiscoveryForQuery(job, queryStr, deps, includeExtra
   }
   return combined;
 }
-function isDuplicateProspectWithinJob(existingProspects, candidate) {
+function isDuplicateProspectWithinJob(existingProspects, candidate, enforceOnePerOrganization = false) {
   const emailLower = (candidate.email || "").trim().toLowerCase();
   const domainLower = (candidate.domain || "").trim().toLowerCase();
   const nameLower = normalizeWhitespaceLower(candidate.fullName || "");
@@ -14326,6 +15763,7 @@ function isDuplicateProspectWithinJob(existingProspects, candidate) {
     const exName = normalizeWhitespaceLower(existing.fullName || "");
     if (emailLower && exEmail && emailLower === exEmail) return true;
     if (domainLower && exDomain === domainLower) {
+      if (enforceOnePerOrganization) return true;
       domainCount += 1;
       if (nameLower && exName && nameLower === exName) return true;
       if (!nameLower || !exName) return true;
@@ -14335,7 +15773,7 @@ function isDuplicateProspectWithinJob(existingProspects, candidate) {
   return false;
 }
 async function runResearchJobUntilStop(jobId, deps = {}) {
-  if (!mongoose27.isValidObjectId(jobId)) return null;
+  if (!mongoose28.isValidObjectId(jobId)) return null;
   const workerId = deps.workerId || `research-${crypto8.randomUUID().slice(0, 8)}`;
   const sleepFn = deps.sleepFn ?? defaultSleep2;
   const now = /* @__PURE__ */ new Date();
@@ -14402,7 +15840,9 @@ async function runResearchJobUntilStop(jobId, deps = {}) {
         return job;
       }
     }
-    while (job.prospects.length < job.query.desiredCount) {
+    const multiService = hasMultiServiceConfig(job);
+    const currentProgressCount = () => multiService ? countQualifiedOrganizations(job.prospects) : job.prospects.length;
+    while (currentProgressCount() < job.query.desiredCount) {
       const latestControl = await LeadResearchJob.findById(jobId).select("status").lean();
       if (!latestControl || latestControl.status === "Paused" || latestControl.status === "Cancelled") {
         job.status = latestControl?.status || "Paused";
@@ -14451,8 +15891,19 @@ async function runResearchJobUntilStop(jobId, deps = {}) {
         const enrichedBatch = evidenceBatch.length > 0 ? await enrichBatchByMode(job, evidenceBatch, deps) : { mode: "deterministic", prospects: [] };
         const newProspects = [];
         for (const item of enrichedBatch.prospects) {
-          if (job.prospects.length + newProspects.length >= job.query.desiredCount) break;
-          if (isDuplicateProspectWithinJob([...job.prospects, ...newProspects], item)) continue;
+          if (multiService) {
+            if (item.qualificationStatus === "rejected") {
+              job.progress.organizationsRejected = (job.progress.organizationsRejected || 0) + 1;
+              continue;
+            }
+            const qualifiedSoFar = countQualifiedOrganizations(job.prospects) + newProspects.filter((p) => p.qualificationStatus === "qualified").length;
+            if (qualifiedSoFar >= job.query.desiredCount) break;
+          } else {
+            if (job.prospects.length + newProspects.length >= job.query.desiredCount) break;
+          }
+          if (isDuplicateProspectWithinJob([...job.prospects, ...newProspects], item, multiService)) {
+            continue;
+          }
           newProspects.push({
             ...item,
             duplicateStatus: { isDuplicate: false, matchType: "none", reason: "" },
@@ -14470,11 +15921,11 @@ async function runResearchJobUntilStop(jobId, deps = {}) {
         job.progress.processedCandidateCount = endIdx;
         job.progress.currentBatch = batchNumber;
         recomputeJobCounts(job);
-        job.progress.lastStepMessage = `Processed batch ${batchNumber} (${enrichedBatch.mode}) \u2014 ${job.prospects.length}/${job.query.desiredCount} prospects found`;
+        job.progress.lastStepMessage = multiService ? `Processed batch ${batchNumber} (${enrichedBatch.mode}) \u2014 ${countQualifiedOrganizations(job.prospects)}/${job.query.desiredCount} qualified organizations` : `Processed batch ${batchNumber} (${enrichedBatch.mode}) \u2014 ${job.prospects.length}/${job.query.desiredCount} prospects found`;
         await job.save();
         if (deps.singleStep) {
           const hasMoreQueued = job.progress.processedCandidateCount < job.rawCandidates.length;
-          const canTopUpMore = job.prospects.length < job.query.desiredCount && (job.searchQueriesExecuted?.length || 0) < maxSearchBudget && job.rawCandidates.length < maxCandidates;
+          const canTopUpMore = currentProgressCount() < job.query.desiredCount && (job.searchQueriesExecuted?.length || 0) < maxSearchBudget && job.rawCandidates.length < maxCandidates;
           if (hasMoreQueued || canTopUpMore) {
             job.status = "Pending";
             job.workerLease = void 0;
@@ -14483,7 +15934,7 @@ async function runResearchJobUntilStop(jobId, deps = {}) {
           }
           break;
         }
-        if (job.progress.processedCandidateCount < job.rawCandidates.length && job.prospects.length < job.query.desiredCount) {
+        if (job.progress.processedCandidateCount < job.rawCandidates.length && currentProgressCount() < job.query.desiredCount) {
           await sleepFn(
             enrichedBatch.mode === "deterministic" || deps.completionFn ? 0 : 1e3
           );
@@ -14537,7 +15988,14 @@ async function runResearchJobUntilStop(jobId, deps = {}) {
     job.completedAt = /* @__PURE__ */ new Date();
     job.workerLease = void 0;
     recomputeJobCounts(job);
-    job.progress.lastStepMessage = job.prospects.length >= job.query.desiredCount ? `Completed: ${job.prospects.length} prospect(s) ready for review` : `Completed (${job.prospects.length}/${job.query.desiredCount} prospects found within search budget)`;
+    if (multiService) {
+      const qualified = countQualifiedOrganizations(job.prospects);
+      const needsReview = job.progress.organizationsNeedsReview || 0;
+      const rejected = job.progress.organizationsRejected || 0;
+      job.progress.lastStepMessage = qualified >= job.query.desiredCount ? `Completed: ${qualified} qualified organization(s) ready for review` : `Completed (${qualified}/${job.query.desiredCount} qualified, ${needsReview} needs review, ${rejected} rejected)`;
+    } else {
+      job.progress.lastStepMessage = job.prospects.length >= job.query.desiredCount ? `Completed: ${job.prospects.length} prospect(s) ready for review` : `Completed (${job.prospects.length}/${job.query.desiredCount} prospects found within search budget)`;
+    }
     await job.save();
     return job;
   } catch (err) {
@@ -14606,8 +16064,13 @@ async function generateResearchDraftEmails(jobId, rawInput, deps = {}) {
       skippedCount += 1;
       continue;
     }
+    const topOpportunities = (prospect.serviceOpportunities || []).slice(0, 3);
+    const serviceNamesText = topOpportunities.map((op) => op.serviceName).join(", ");
+    const signalsText = topOpportunities.flatMap((op) => op.opportunitySignals.map((sig) => `${sig.label}: ${sig.evidenceSnippet}`)).slice(0, 3).join("; ");
     const researchNotes = [
       prospect.businessSummary,
+      serviceNamesText ? `Matched services: ${serviceNamesText}` : "",
+      signalsText ? `Observed opportunity signals: ${signalsText}` : "",
       prospect.relevanceNotes ? `Fit: ${prospect.relevanceNotes}` : "",
       prospect.sourceUrls.length > 0 ? `Researched sources: ${prospect.sourceUrls.slice(0, 3).join(", ")}` : ""
     ].filter(Boolean).join(" | ");
@@ -14644,7 +16107,7 @@ async function generateResearchDraftEmails(jobId, rawInput, deps = {}) {
             mode: "first_contact",
             tone,
             length,
-            objective: objective || `First-touch outreach to ${prospect.company} based on verified website research.`,
+            objective: objective || (serviceNamesText ? `First-touch outreach to ${prospect.company} proposing ${serviceNamesText} based on verified website evidence.` : `First-touch outreach to ${prospect.company} based on verified website research.`),
             instructions,
             useSenderProfile,
             includeWritingSamples
@@ -14731,7 +16194,7 @@ async function importApprovedResearchProspects(jobId, rawInput) {
       skippedSuppressedCount += 1;
       return;
     }
-    if (!p.email || !z11.string().email().safeParse(p.email).success) {
+    if (!p.email || !z12.string().email().safeParse(p.email).success) {
       skippedNoEmailCount += 1;
       return;
     }
@@ -14741,8 +16204,16 @@ async function importApprovedResearchProspects(jobId, rawInput) {
     }
     const sourceTag = job.query.industry.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
     const safeSourceUrls = Array.isArray(p.sourceUrls) ? p.sourceUrls : [];
+    const matchedServices = (p.serviceOpportunities || []).map((op) => op.serviceName);
+    const topSignals = (p.serviceOpportunities || []).flatMap((op) => op.opportunitySignals.map((sig) => `${sig.label}: ${sig.evidenceSnippet}`)).slice(0, 4);
+    const additionalDms = (p.decisionMakers || []).map((dm) => `${dm.fullName}${dm.role ? ` (${dm.role})` : ""}${dm.email ? ` <${dm.email}>` : ""}`).slice(0, 5);
     const noteParts = [
       p.businessSummary ? `Business summary: ${p.businessSummary}` : "",
+      matchedServices.length > 0 ? `Matched services: ${matchedServices.join(", ")}` : "",
+      p.qualificationStatus ? `Qualification: ${p.qualificationStatus}` : "",
+      topSignals.length > 0 ? `Opportunity signals:
+- ${topSignals.join("\n- ")}` : "",
+      additionalDms.length > 0 ? `Decision-makers: ${additionalDms.join("; ")}` : "",
       `Email confidence: ${p.emailConfidence || "not_found"} (${p.emailEvidence?.verificationNote || "Verified via research"})`,
       p.emailEvidence?.foundOnUrl ? `Contact found on: ${p.emailEvidence.foundOnUrl}` : "",
       safeSourceUrls.length > 0 ? `Sources: ${safeSourceUrls.join(", ")}` : ""
@@ -14753,6 +16224,18 @@ async function importApprovedResearchProspects(jobId, rawInput) {
       enrichmentModeUsed: p.enrichmentModeUsed || job.query.enrichmentMode || "deterministic",
       researchSources: safeSourceUrls.slice(0, 4).join(" | ")
     };
+    if (matchedServices.length > 0) {
+      customFields.matchedServices = matchedServices.join(" | ").slice(0, 400);
+    }
+    if (p.qualificationStatus) {
+      customFields.qualificationStatus = p.qualificationStatus;
+    }
+    if ((p.organizationTypes || []).length > 0) {
+      customFields.organizationTypes = (p.organizationTypes || []).join(", ").slice(0, 200);
+    }
+    if (topSignals.length > 0) {
+      customFields.opportunitySignals = topSignals.join(" | ").slice(0, 500);
+    }
     if (p.phone) {
       customFields.phone = p.phone.slice(0, 60);
     }
@@ -14768,6 +16251,9 @@ async function importApprovedResearchProspects(jobId, rawInput) {
     if (p.draftEmail?.text) {
       customFields.aiDraftBody = p.draftEmail.text.slice(0, 2500);
     }
+    const serviceTags = (p.serviceOpportunities || []).slice(0, 3).map(
+      (op) => op.serviceName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28)
+    ).filter(Boolean);
     eligibleForCsvClassifier.push({
       prospect: p,
       row: {
@@ -14782,7 +16268,7 @@ async function importApprovedResearchProspects(jobId, rawInput) {
         source: "ai_research",
         status: "New",
         notes: noteParts.join("\n").slice(0, 3900),
-        tags: ["ai-research", sourceTag].filter(Boolean).join(";"),
+        tags: Array.from(new Set(["ai-research", sourceTag, ...serviceTags].filter(Boolean))).join(";"),
         subject: p.draftEmail?.subject || "",
         bodyText: p.draftEmail?.text || "",
         bodyHtml: p.draftEmail?.html || "",
@@ -14852,7 +16338,7 @@ async function importApprovedResearchProspects(jobId, rawInput) {
   let createdCampaignPayload;
   let campaignWarning;
   if (createDraftCampaign && importedLeadPairs.length > 0) {
-    if (!mailboxId || !mongoose27.isValidObjectId(mailboxId)) {
+    if (!mailboxId || !mongoose28.isValidObjectId(mailboxId)) {
       campaignWarning = "Select a valid mailbox to create a Draft campaign.";
     } else {
       const mailbox = await Mailbox.findById(mailboxId).select("name senderEmail replyTo enabled archived verificationStatus").lean();
@@ -14956,6 +16442,11 @@ function serializeResearchJob(job) {
     id: String(job._id),
     query: {
       ...job.query,
+      locations: job.query.locations || (job.query.location ? [job.query.location] : []),
+      isGlobal: Boolean(job.query.isGlobal),
+      selectedServiceIds: job.query.selectedServiceIds || [],
+      targetOrgTypes: job.query.targetOrgTypes || [],
+      opportunitySignals: job.query.opportunitySignals || [],
       enrichmentMode: job.query.enrichmentMode || "deterministic",
       category: job.query.category || "businesses"
     },
@@ -14965,6 +16456,12 @@ function serializeResearchJob(job) {
       totalTarget: job.progress?.totalTarget ?? job.query.desiredCount,
       discoveredCount: job.progress?.discoveredCount ?? prospects.length,
       companiesDiscoveredCount: job.progress?.companiesDiscoveredCount ?? uniqueCompanyDomains.size,
+      organizationsIdentified: job.progress?.organizationsIdentified ?? uniqueCompanyDomains.size,
+      organizationsRejected: job.progress?.organizationsRejected ?? 0,
+      organizationsNeedsReview: job.progress?.organizationsNeedsReview ?? prospects.filter((p) => p.qualificationStatus === "needs_review").length,
+      qualifiedOrganizationsCount: job.progress?.qualifiedOrganizationsCount ?? prospects.filter((p) => p.qualificationStatus === "qualified").length,
+      serviceOpportunitiesCount: job.progress?.serviceOpportunitiesCount ?? prospects.reduce((sum, p) => sum + (p.serviceOpportunities?.length || 0), 0),
+      publicContactsCount: job.progress?.publicContactsCount ?? 0,
       decisionMakersFoundCount: job.progress?.decisionMakersFoundCount ?? prospects.filter((p) => Boolean(p.fullName && p.fullName.trim())).length,
       verifiedEmailCount: job.progress?.verifiedEmailCount ?? 0,
       importedCount: job.progress?.importedCount ?? 0,
@@ -14987,6 +16484,11 @@ function serializeResearchJob(job) {
       location: p.location,
       website: p.website,
       businessSummary: p.businessSummary,
+      organizationTypes: p.organizationTypes || [],
+      qualificationStatus: p.qualificationStatus || "qualified",
+      rejectionReason: p.rejectionReason || "",
+      serviceOpportunities: p.serviceOpportunities || [],
+      decisionMakers: p.decisionMakers || [],
       fullName: p.fullName,
       firstName: p.firstName,
       lastName: p.lastName,
@@ -15064,6 +16566,22 @@ function serializeResearchJob(job) {
 // server/routes/research.ts
 var researchRouter = Router11();
 researchRouter.use(requireAuth);
+researchRouter.get("/services", async (_req, res) => {
+  try {
+    let customServices = [];
+    if (getDatabaseStatus().connected) {
+      const docs = await CustomResearchService.find({}).sort({ createdAt: -1 }).lean();
+      customServices = docs.map((doc) => customDocToServiceDefinition(doc));
+    }
+    res.json(buildCatalogResponse(customServices));
+  } catch (err) {
+    console.error("[Outreach Desk] Failed to load service catalogue:", err);
+    res.status(500).json({
+      error: "Failed to load service catalogue.",
+      code: "SERVICES_LOAD_FAILED"
+    });
+  }
+});
 researchRouter.use((_req, res, next) => {
   const db = getDatabaseStatus();
   if (!db.connected) {
@@ -15074,6 +16592,91 @@ researchRouter.use((_req, res, next) => {
     return;
   }
   next();
+});
+researchRouter.post("/services", async (req, res) => {
+  const parsed = createCustomServiceSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || "Invalid custom service payload.",
+      code: "VALIDATION_ERROR"
+    });
+    return;
+  }
+  try {
+    const data = parsed.data;
+    const slugBase = data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
+    const serviceId = data.serviceId?.trim() || `custom-${slugBase || "service"}-${crypto9.randomUUID().slice(0, 6)}`;
+    const created = await CustomResearchService.create({
+      serviceId,
+      name: data.name,
+      categoryId: data.categoryId || "custom_services",
+      categoryName: data.categoryName || "Custom Services",
+      description: data.description,
+      deliverables: data.deliverables,
+      idealCustomerProfile: data.idealCustomerProfile,
+      targetOrgTypes: data.targetOrgTypes,
+      relevantIndustries: data.relevantIndustries,
+      decisionMakerRoles: data.decisionMakerRoles,
+      opportunitySignals: data.opportunitySignals,
+      exclusionCriteria: data.exclusionCriteria,
+      queryTemplates: data.queryTemplates
+    });
+    res.status(201).json({
+      service: customDocToServiceDefinition(created)
+    });
+  } catch (err) {
+    console.error("[Outreach Desk] Failed to create custom service:", err);
+    res.status(500).json({
+      error: "Failed to create custom service.",
+      code: "CUSTOM_SERVICE_CREATE_FAILED"
+    });
+  }
+});
+researchRouter.patch("/services/:serviceId", async (req, res) => {
+  const { serviceId } = req.params;
+  const parsed = createCustomServiceSchema.partial().safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || "Invalid custom service update.",
+      code: "VALIDATION_ERROR"
+    });
+    return;
+  }
+  try {
+    const updated = await CustomResearchService.findOneAndUpdate(
+      { serviceId },
+      { $set: parsed.data },
+      { new: true }
+    );
+    if (!updated) {
+      res.status(404).json({ error: "Custom service not found.", code: "NOT_FOUND" });
+      return;
+    }
+    res.json({ service: customDocToServiceDefinition(updated) });
+  } catch (err) {
+    console.error("[Outreach Desk] Failed to update custom service:", err);
+    res.status(500).json({
+      error: "Failed to update custom service.",
+      code: "CUSTOM_SERVICE_UPDATE_FAILED"
+    });
+  }
+});
+researchRouter.delete("/services/:serviceId", async (req, res) => {
+  const { serviceId } = req.params;
+  try {
+    const deleted = await CustomResearchService.findOneAndDelete({ serviceId }).lean();
+    if (!deleted) {
+      res.status(404).json({ error: "Custom service not found.", code: "NOT_FOUND" });
+      return;
+    }
+    res.json({ ok: true, serviceId });
+  } catch (err) {
+    console.error("[Outreach Desk] Failed to delete custom service:", err);
+    res.status(500).json({
+      error: "Failed to delete custom service.",
+      code: "CUSTOM_SERVICE_DELETE_FAILED"
+    });
+  }
 });
 researchRouter.get("/jobs", async (_req, res) => {
   try {
@@ -15113,7 +16716,7 @@ researchRouter.post("/jobs", async (req, res) => {
 });
 researchRouter.get("/jobs/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose28.isValidObjectId(id)) {
+  if (!mongoose29.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid research job ID.", code: "INVALID_ID" });
     return;
   }
@@ -15136,7 +16739,7 @@ researchRouter.get("/jobs/:id", async (req, res) => {
 });
 researchRouter.post("/jobs/:id/step", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose28.isValidObjectId(id)) {
+  if (!mongoose29.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid research job ID.", code: "INVALID_ID" });
     return;
   }
@@ -15179,7 +16782,7 @@ researchRouter.post("/jobs/:id/step", async (req, res) => {
 });
 researchRouter.post("/jobs/:id/pause", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose28.isValidObjectId(id)) {
+  if (!mongoose29.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid research job ID.", code: "INVALID_ID" });
     return;
   }
@@ -15203,7 +16806,7 @@ researchRouter.post("/jobs/:id/pause", async (req, res) => {
 });
 researchRouter.post("/jobs/:id/resume", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose28.isValidObjectId(id)) {
+  if (!mongoose29.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid research job ID.", code: "INVALID_ID" });
     return;
   }
@@ -15237,7 +16840,7 @@ researchRouter.post("/jobs/:id/resume", async (req, res) => {
 });
 researchRouter.post("/jobs/:id/cancel", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose28.isValidObjectId(id)) {
+  if (!mongoose29.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid research job ID.", code: "INVALID_ID" });
     return;
   }
@@ -15261,7 +16864,7 @@ researchRouter.post("/jobs/:id/cancel", async (req, res) => {
 });
 researchRouter.delete("/jobs/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose28.isValidObjectId(id)) {
+  if (!mongoose29.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid research job ID.", code: "INVALID_ID" });
     return;
   }
@@ -15279,7 +16882,7 @@ researchRouter.delete("/jobs/:id", async (req, res) => {
 });
 researchRouter.patch("/jobs/:id/prospects/:prospectId", async (req, res) => {
   const { id, prospectId } = req.params;
-  if (!mongoose28.isValidObjectId(id) || !mongoose28.isValidObjectId(prospectId)) {
+  if (!mongoose29.isValidObjectId(id) || !mongoose29.isValidObjectId(prospectId)) {
     res.status(400).json({ error: "Invalid job or prospect ID.", code: "INVALID_ID" });
     return;
   }
@@ -15370,6 +16973,12 @@ researchRouter.patch("/jobs/:id/prospects/:prospectId", async (req, res) => {
     if (updates.reviewStatus !== void 0 && prospect.reviewStatus !== "imported") {
       prospect.reviewStatus = updates.reviewStatus;
     }
+    if (updates.qualificationStatus !== void 0) {
+      prospect.qualificationStatus = updates.qualificationStatus;
+      if (updates.qualificationStatus === "qualified") {
+        prospect.rejectionReason = "";
+      }
+    }
     if (updates.draftSubject !== void 0 || updates.draftText !== void 0) {
       const nextSubject = updates.draftSubject !== void 0 ? updates.draftSubject : prospect.draftEmail?.subject || "";
       const nextText = updates.draftText !== void 0 ? updates.draftText : prospect.draftEmail?.text || "";
@@ -15395,7 +17004,7 @@ researchRouter.patch("/jobs/:id/prospects/:prospectId", async (req, res) => {
 });
 researchRouter.post("/jobs/:id/generate-emails", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose28.isValidObjectId(id)) {
+  if (!mongoose29.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid research job ID.", code: "INVALID_ID" });
     return;
   }
@@ -15421,7 +17030,7 @@ researchRouter.post("/jobs/:id/generate-emails", async (req, res) => {
 });
 researchRouter.post("/jobs/:id/import", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose28.isValidObjectId(id)) {
+  if (!mongoose29.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid research job ID.", code: "INVALID_ID" });
     return;
   }
@@ -15446,12 +17055,12 @@ researchRouter.post("/jobs/:id/import", async (req, res) => {
 
 // server/routes/senderProfile.ts
 import { Router as Router12 } from "express";
-import mongoose29 from "mongoose";
+import mongoose30 from "mongoose";
 init_models();
 
 // server/utils/senderProfileValidation.ts
 init_SenderProfile();
-import { z as z12 } from "zod";
+import { z as z13 } from "zod";
 var MAX_WRITING_SAMPLES = 25;
 var SINGLE_EMAIL_REGEX2 = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 function sanitizeStringArray(items, maxItems, maxLen) {
@@ -15471,7 +17080,7 @@ function sanitizeStringArray(items, maxItems, maxLen) {
   return out;
 }
 function stringListSchema(maxItems, maxLen) {
-  return z12.array(z12.string().trim().max(maxLen)).max(maxItems * 2).transform((items) => sanitizeStringArray(items, maxItems, maxLen));
+  return z13.array(z13.string().trim().max(maxLen)).max(maxItems * 2).transform((items) => sanitizeStringArray(items, maxItems, maxLen));
 }
 function normalizeOptionalWebsite(raw) {
   const trimmed = raw.trim();
@@ -15479,7 +17088,7 @@ function normalizeOptionalWebsite(raw) {
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   return `https://${trimmed}`;
 }
-var optionalWebsiteSchema = z12.string().trim().max(250, "Website URL cannot exceed 250 characters.").transform((val) => val ? normalizeOptionalWebsite(val) : "").refine(
+var optionalWebsiteSchema = z13.string().trim().max(250, "Website URL cannot exceed 250 characters.").transform((val) => val ? normalizeOptionalWebsite(val) : "").refine(
   (val) => {
     if (!val) return true;
     try {
@@ -15491,49 +17100,49 @@ var optionalWebsiteSchema = z12.string().trim().max(250, "Website URL cannot exc
   },
   { message: "Enter a valid website URL (e.g. https://example.com)." }
 );
-var optionalEmailSchema = z12.string().trim().toLowerCase().max(254, "Email address cannot exceed 254 characters.").refine((val) => !val || SINGLE_EMAIL_REGEX2.test(val), {
+var optionalEmailSchema = z13.string().trim().toLowerCase().max(254, "Email address cannot exceed 254 characters.").refine((val) => !val || SINGLE_EMAIL_REGEX2.test(val), {
   message: "Enter a valid professional email address."
 });
-var updateSenderProfileSchema = z12.object({
+var updateSenderProfileSchema = z13.object({
   // Identity
-  fullName: z12.string().trim().max(120, "Full name cannot exceed 120 characters.").optional(),
-  professionalTitle: z12.string().trim().max(120, "Professional title cannot exceed 120 characters.").optional(),
-  organizationName: z12.string().trim().max(160, "Organization name cannot exceed 160 characters.").optional(),
+  fullName: z13.string().trim().max(120, "Full name cannot exceed 120 characters.").optional(),
+  professionalTitle: z13.string().trim().max(120, "Professional title cannot exceed 120 characters.").optional(),
+  organizationName: z13.string().trim().max(160, "Organization name cannot exceed 160 characters.").optional(),
   website: optionalWebsiteSchema.optional(),
   professionalEmail: optionalEmailSchema.optional(),
-  shortIntro: z12.string().trim().max(800, "Short introduction cannot exceed 800 characters.").optional(),
+  shortIntro: z13.string().trim().max(800, "Short introduction cannot exceed 800 characters.").optional(),
   // What I do
-  workDescription: z12.string().trim().max(2e3, "Work description cannot exceed 2,000 characters.").optional(),
-  offerings: z12.string().trim().max(2e3, "Offerings cannot exceed 2,000 characters.").optional(),
-  primaryAudience: z12.string().trim().max(1e3, "Primary audience cannot exceed 1,000 characters.").optional(),
-  problemsSolved: z12.string().trim().max(1500, "Problems solved cannot exceed 1,500 characters.").optional(),
-  outreachObjectives: z12.string().trim().max(1500, "Outreach objectives cannot exceed 1,500 characters.").optional(),
+  workDescription: z13.string().trim().max(2e3, "Work description cannot exceed 2,000 characters.").optional(),
+  offerings: z13.string().trim().max(2e3, "Offerings cannot exceed 2,000 characters.").optional(),
+  primaryAudience: z13.string().trim().max(1e3, "Primary audience cannot exceed 1,000 characters.").optional(),
+  problemsSolved: z13.string().trim().max(1500, "Problems solved cannot exceed 1,500 characters.").optional(),
+  outreachObjectives: z13.string().trim().max(1500, "Outreach objectives cannot exceed 1,500 characters.").optional(),
   // Credibility and proof
   verifiedAchievements: stringListSchema(20, 300).optional(),
-  relevantExperience: z12.string().trim().max(1500, "Relevant experience cannot exceed 1,500 characters.").optional(),
+  relevantExperience: z13.string().trim().max(1500, "Relevant experience cannot exceed 1,500 characters.").optional(),
   caseStudies: stringListSchema(15, 400).optional(),
   approvedMetrics: stringListSchema(15, 300).optional(),
   relevantPartnerships: stringListSchema(15, 300).optional(),
   // Communication preferences
-  preferredTone: z12.enum(SENDER_TONE_OPTIONS).optional(),
-  formalityLevel: z12.enum(SENDER_FORMALITY_LEVELS).optional(),
-  preferredLength: z12.enum(SENDER_LENGTH_OPTIONS).optional(),
-  sentenceStyle: z12.string().trim().max(400, "Sentence style preference cannot exceed 400 characters.").optional(),
+  preferredTone: z13.enum(SENDER_TONE_OPTIONS).optional(),
+  formalityLevel: z13.enum(SENDER_FORMALITY_LEVELS).optional(),
+  preferredLength: z13.enum(SENDER_LENGTH_OPTIONS).optional(),
+  sentenceStyle: z13.string().trim().max(400, "Sentence style preference cannot exceed 400 characters.").optional(),
   commonPhrases: stringListSchema(30, 120).optional(),
   dislikedPhrases: stringListSchema(40, 120).optional(),
   habitsToAvoid: stringListSchema(25, 200).optional(),
   // Email preferences
-  defaultSignOff: z12.string().trim().max(120, "Default sign-off cannot exceed 120 characters.").optional(),
-  emailSignature: z12.string().trim().max(800, "Email signature cannot exceed 800 characters.").optional(),
-  preferredCtaStyle: z12.string().trim().max(300, "Preferred CTA style cannot exceed 300 characters.").optional(),
-  includeRoleAndOrgInIntro: z12.boolean().optional(),
-  otherOutreachInstructions: z12.string().trim().max(1500, "Other outreach instructions cannot exceed 1,500 characters.").optional()
+  defaultSignOff: z13.string().trim().max(120, "Default sign-off cannot exceed 120 characters.").optional(),
+  emailSignature: z13.string().trim().max(800, "Email signature cannot exceed 800 characters.").optional(),
+  preferredCtaStyle: z13.string().trim().max(300, "Preferred CTA style cannot exceed 300 characters.").optional(),
+  includeRoleAndOrgInIntro: z13.boolean().optional(),
+  otherOutreachInstructions: z13.string().trim().max(1500, "Other outreach instructions cannot exceed 1,500 characters.").optional()
 });
-var writingSampleInputSchema = z12.object({
-  title: z12.string().trim().min(1, "Sample title is required.").max(140, "Sample title cannot exceed 140 characters."),
-  category: z12.enum(WRITING_SAMPLE_CATEGORIES).default("emails"),
-  content: z12.string().trim().min(10, "Writing sample content should be at least 10 characters.").max(4e3, "Writing sample content cannot exceed 4,000 characters."),
-  description: z12.string().trim().max(400, "Sample description cannot exceed 400 characters.").optional().default("")
+var writingSampleInputSchema = z13.object({
+  title: z13.string().trim().min(1, "Sample title is required.").max(140, "Sample title cannot exceed 140 characters."),
+  category: z13.enum(WRITING_SAMPLE_CATEGORIES).default("emails"),
+  content: z13.string().trim().min(10, "Writing sample content should be at least 10 characters.").max(4e3, "Writing sample content cannot exceed 4,000 characters."),
+  description: z13.string().trim().max(400, "Sample description cannot exceed 400 characters.").optional().default("")
 });
 var updateWritingSampleSchema = writingSampleInputSchema.partial().refine(
   (data) => Object.keys(data).length > 0,
@@ -15821,7 +17430,7 @@ senderProfileRouter.post("/samples", async (req, res) => {
 });
 senderProfileRouter.put("/samples/:sampleId", async (req, res) => {
   const { sampleId } = req.params;
-  if (!mongoose29.isValidObjectId(sampleId)) {
+  if (!mongoose30.isValidObjectId(sampleId)) {
     res.status(400).json({
       error: "Invalid writing sample ID.",
       code: "INVALID_ID"
@@ -15878,7 +17487,7 @@ senderProfileRouter.put("/samples/:sampleId", async (req, res) => {
 });
 senderProfileRouter.delete("/samples/:sampleId", async (req, res) => {
   const { sampleId } = req.params;
-  if (!mongoose29.isValidObjectId(sampleId)) {
+  if (!mongoose30.isValidObjectId(sampleId)) {
     res.status(400).json({
       error: "Invalid writing sample ID.",
       code: "INVALID_ID"
@@ -15963,8 +17572,8 @@ settingsRouter.post("/database/reconnect", async (_req, res) => {
 
 // server/routes/suppressions.ts
 import { Router as Router14 } from "express";
-import mongoose30 from "mongoose";
-import { z as z13 } from "zod";
+import mongoose31 from "mongoose";
+import { z as z14 } from "zod";
 init_models();
 var suppressionsRouter = Router14();
 suppressionsRouter.use(requireAuth);
@@ -15979,10 +17588,10 @@ suppressionsRouter.use((_req, res, next) => {
   }
   next();
 });
-var createSuppressionSchema = z13.object({
-  email: z13.string().trim().toLowerCase().email("Valid email address is required.").max(254),
-  reason: z13.enum(SUPPRESSION_REASONS).optional().default("manual"),
-  detail: z13.string().trim().max(500).optional().default("Added to suppression list")
+var createSuppressionSchema = z14.object({
+  email: z14.string().trim().toLowerCase().email("Valid email address is required.").max(254),
+  reason: z14.enum(SUPPRESSION_REASONS).optional().default("manual"),
+  detail: z14.string().trim().max(500).optional().default("Added to suppression list")
 });
 suppressionsRouter.get("/", async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1);
@@ -16079,7 +17688,7 @@ suppressionsRouter.post("/", async (req, res) => {
 });
 suppressionsRouter.delete("/:id", async (req, res) => {
   const { id } = req.params;
-  if (!mongoose30.isValidObjectId(id)) {
+  if (!mongoose31.isValidObjectId(id)) {
     res.status(400).json({ error: "Invalid suppression ID.", code: "INVALID_ID" });
     return;
   }
