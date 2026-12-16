@@ -13,6 +13,7 @@ export interface CrawledPagePayload {
   text: string;
   rawHtml?: string;
   rawVisibleText?: string;
+  publishedDate?: string;
 }
 
 export interface StructuredOrganizationInfo {
@@ -45,6 +46,7 @@ export interface StructuredDataExtractionResult {
   metaLocation: ExtractedField<string>;
   siteName: ExtractedField<string>;
   socialUrls: Array<{ url: string; platform: SocialPlatform; sourceUrl: string; extractionMethod: string }>;
+  pageDates: Record<string, string>;
 }
 
 export type SocialPlatform = 'linkedin' | 'youtube' | 'twitter' | 'instagram' | 'github' | 'facebook' | 'other';
@@ -221,6 +223,16 @@ export function extractStructuredData(
   const persons: StructuredPersonInfo[] = [];
   const socialUrls: StructuredDataExtractionResult['socialUrls'] = [];
   const seenSocial = new Set<string>();
+  const pageDates: Record<string, string> = {};
+
+  const normalizeIsoDate = (raw: unknown): string => {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    const isoMatch = trimmed.match(/(?:^|[^\d])(20\d{2}-\d{2}-\d{2})(?=[^\d]|$)/);
+    if (isoMatch) return isoMatch[1];
+    const ymMatch = trimmed.match(/(?:^|[^\d])(20\d{2}-\d{2})(?=[^\d]|$)/);
+    return ymMatch ? ymMatch[1] : '';
+  };
 
   let metaDescription: ExtractedField<string> = createExtractedField<string>(null, 'not_found', null, null, now);
   let metaAuthor: ExtractedField<string> = createExtractedField<string>(null, 'not_found', null, null, now);
@@ -340,6 +352,11 @@ export function extractStructuredData(
           }
         }
 
+        if (!pageDates[page.url]) {
+          const ldDate = normalizeIsoDate(node.datePublished) || normalizeIsoDate(node.dateModified);
+          if (ldDate) pageDates[page.url] = ldDate;
+        }
+
         if (hasSchemaType(node, ['PostalAddress']) && !metaLocation.value) {
           const loc = normalizePostalAddress(node);
           if (loc) {
@@ -412,6 +429,21 @@ export function extractStructuredData(
         );
       }
     }
+    if (!pageDates[page.url]) {
+      const metaDate =
+        normalizeIsoDate(meta.get('article:published_time')) ||
+        normalizeIsoDate(meta.get('og:updated_time')) ||
+        normalizeIsoDate(meta.get('date')) ||
+        normalizeIsoDate(meta.get('pubdate')) ||
+        normalizeIsoDate(meta.get('publish_date'));
+      if (metaDate) {
+        pageDates[page.url] = metaDate;
+      } else {
+        const timeTag = html.match(/<time\b[^>]*datetime\s*=\s*["']([^"']+)["']/i);
+        const dt = timeTag?.[1] ? normalizeIsoDate(timeTag[1]) : '';
+        if (dt) pageDates[page.url] = dt;
+      }
+    }
   }
 
   return {
@@ -422,6 +454,7 @@ export function extractStructuredData(
     metaLocation,
     siteName,
     socialUrls,
+    pageDates,
   };
 }
 
@@ -659,8 +692,54 @@ const NON_PERSON_NAME_PHRASES = new Set([
   'technical support',
   'business hours',
   'case studies',
+  'case study',
+  'use case',
+  'use cases',
   'blog posts',
   'quick links',
+  'quick start',
+  'api reference',
+  'release notes',
+  'open source',
+  'best practices',
+  'tech stack',
+  'contact sales',
+  'free trial',
+  'free quote',
+  'dark mode',
+  'table of contents',
+  'next post',
+  'previous post',
+  'skip to',
+  'documentation services',
+  'developer relations',
+  'all categories',
+  'social media',
+  'video tools',
+  'content marketing',
+  'lead generation',
+  'user guide',
+  'getting started',
+  'product tour',
+  'pricing plans',
+  'key features',
+]);
+
+const NON_PERSON_SINGLE_WORDS = new Set([
+  'use', 'case', 'cases', 'study', 'studies', 'guide', 'guides', 'tools', 'tool',
+  'docs', 'documentation', 'api', 'apis', 'sdk', 'sdks', 'pricing', 'blog', 'post',
+  'posts', 'article', 'articles', 'news', 'stack', 'mode', 'page', 'pages', 'cloud',
+  'platform', 'platforms', 'app', 'apps', 'software', 'services', 'service', 'company',
+  'team', 'hub', 'portal', 'forum', 'support', 'sales', 'marketing', 'engineering',
+  'product', 'products', 'design', 'video', 'audio', 'content', 'data', 'security',
+  'privacy', 'terms', 'cookie', 'cookies', 'faq', 'help', 'status', 'changelog',
+  'roadmap', 'overview', 'feature', 'features', 'solution', 'solutions', 'resource',
+  'resources', 'event', 'events', 'webinar', 'podcast', 'newsletter', 'report',
+  'ebook', 'whitepaper', 'template', 'templates', 'example', 'examples', 'demo',
+  'trial', 'quote', 'contact', 'about', 'home', 'login', 'signup', 'dashboard',
+  'analytics', 'integration', 'integrations', 'workflow', 'workflows', 'automation',
+  'tutorial', 'tutorials', 'reference', 'references', 'architecture', 'infrastructure',
+  'copyright', 'categories', 'comparison', 'alternatives',
 ]);
 
 const ROLE_KEYWORDS = [
@@ -722,6 +801,7 @@ const ROLE_KEYWORDS = [
   'grants lead',
   'co-founder',
   'cofounder',
+  'solo founder',
   'founder',
   'ceo',
   'cto',
@@ -735,7 +815,22 @@ const ROLE_KEYWORDS = [
   'director',
   'manager',
   'lead',
+  'organizer',
+  'curator',
   'creator',
+  'youtuber',
+  'podcaster',
+  'educator',
+  'instructor',
+  'trainer',
+  'speaker',
+  'coach',
+  'mentor',
+  'consultant',
+  'advisor',
+  'adviser',
+  'freelancer',
+  'entrepreneur',
   'host',
   'producer',
   'editor',
@@ -753,6 +848,7 @@ function isPlausiblePersonName(raw: string): boolean {
   if (/\d/.test(cleaned)) return false;
   const words = cleaned.replace(/^(?:Dr\.|Mr\.|Ms\.|Mrs\.|Prof\.)\s+/i, '').split(/\s+/);
   if (words.length < 2 || words.length > 4) return false;
+  if (words.some((w) => NON_PERSON_SINGLE_WORDS.has(w.toLowerCase()))) return false;
   return words.every((w) => /^[A-Z][a-zA-Z'’-]{1,22}$/.test(w));
 }
 
@@ -854,7 +950,7 @@ export function extractIdentity(
     `((?:Dr\\.[ \\t]+)?[A-Z][a-zA-Z'’-]+(?:[ \\t]+[A-Z][a-zA-Z'’-]+){1,2})[ \\t]*[,|–—\\-][ \\t]*(${roleRegexAlt}(?:[ \\t]+(?:and|&|of)[ \\t]+[A-Za-z]{2,20})?)`,
     'g'
   );
-  const bylineRe = /\b(?:[Bb]y|[Aa]uthor|[Ll]ed [Bb]y|[Ff]ounded [Bb]y)[ \t]*[:\-]?[ \t]*((?:Dr\.[ \t]+)?[A-Z][a-zA-Z'’-]+(?:[ \t]+[A-Z][a-zA-Z'’-]+){1,2})/g;
+  const bylineRe = /(?:^|[\n|])[ \t]*(?:[Ww]ritten [Bb]y|[Aa]uthored [Bb]y|[Pp]osted [Bb]y|By|[Aa]uthor|[Ll]ed [Bb]y|[Ff]ounded [Bb]y)[ \t]*[:\-]?[ \t]*((?:Dr\.[ \t]+)?[A-Z][a-zA-Z'’-]+(?:[ \t]+[A-Z][a-zA-Z'’-]+){1,2})/g;
 
   for (const page of pages) {
     const isLeadershipPage = /(?:team|leadership|about|founder|people|author|profile)/i.test(page.url);
@@ -1275,9 +1371,20 @@ export function extractExtractiveSummary(
   const boilerplatePattern =
     /(?:cookie|privacy policy|terms of use|all rights reserved|subscribe to our newsletter|accept cookies|copyright ©)/i;
 
+  const isEditorialPageUrl = (urlStr: string): boolean =>
+    /\/(?:blog|blogs|posts?|articles?|news|insights|tag|category)\b/i.test(urlStr);
+
   for (const page of pages) {
-    const isAboutOrServices = /(?:about|services|solutions|company|who-we-are)/i.test(page.url);
-    const pageWeight = isAboutOrServices ? 12 : page.url.endsWith('/') ? 8 : 4;
+    const isAboutOrServices = /(?:about|services|solutions|company|who-we-are|platform|product)/i.test(page.url);
+    const isEditorial = isEditorialPageUrl(page.url);
+    let isRootHome = false;
+    try {
+      const parsed = new URL(page.url);
+      isRootHome = parsed.pathname === '/' || parsed.pathname === '';
+    } catch {
+      isRootHome = page.url.endsWith('/');
+    }
+    const pageWeight = isEditorial ? -14 : isAboutOrServices ? 18 : isRootHome ? 15 : 4;
 
     const lines = page.text
       .split(/\n+/)
@@ -1285,14 +1392,15 @@ export function extractExtractiveSummary(
       .filter((l) => l.length >= 30 && l.length <= 420 && !boilerplatePattern.test(l));
 
     for (const line of lines) {
-      // Skip bare navigation/phone-only/email-only lines
+      // Skip bare navigation/phone-only/email-only lines or listicle headlines
       if (line.split(/\s+/).length < 5) continue;
       if (/^[a-z0-9._%+-]+@[a-z0-9.-]+$/i.test(line)) continue;
+      if (/^(?:top\s+\d+|best\s+\d+|\d+\s+(?:best|top)\b)/i.test(line)) continue;
 
       const lower = line.toLowerCase();
       const kwMatches = keywords.filter((k) => lower.includes(k)).length;
       const descriptorBoost =
-        /\b(specializ|provid|build|help|deliver|design|consult|clinic|agency|studio|platform|founder|serving|partner|creat)\w*\b/i.test(
+        /\b(specializ|provid|build|help|deliver|design|consult|clinic|agency|studio|platform|founder|serving|partner|creat|empower|enable)\w*\b/i.test(
           line
         )
           ? 6
@@ -1300,7 +1408,7 @@ export function extractExtractiveSummary(
 
       candidates.push({
         text: line.slice(0, 340),
-        score: pageWeight + kwMatches * 9 + descriptorBoost + (line.length >= 60 ? 4 : 0),
+        score: pageWeight + kwMatches * (isEditorial ? 2 : 9) + descriptorBoost + (line.length >= 60 ? 4 : 0),
         sourceUrl: page.url,
         status: 'page_extracted',
         extractionMethod: isAboutOrServices ? 'extractive_about_paragraph' : 'extractive_page_paragraph',
@@ -1402,7 +1510,11 @@ export function runDeterministicCandidateEnrichment(input: {
 
   // Company name resolution (JSON-LD -> og:site_name -> cleaned page title -> search title fallback)
   const orgWithName = structuredData.organizations.find((o) => o.name);
-  const pageTitleName = input.pages[0]?.title?.split(/[|\-–—]/)[0]?.trim() || '';
+  const rawTitleSegment = input.pages[0]?.title?.split(/[|\-–—]/)[0]?.trim() || '';
+  const looksLikeArticleHeadline =
+    rawTitleSegment.split(/\s+/).length > 6 ||
+    /^(?:\d+\s+|top\s+\d+|best\s+|how\s+to\s+|why\s+|what\s+is\b|guide\s+to\b)/i.test(rawTitleSegment);
+  const pageTitleName = !looksLikeArticleHeadline ? rawTitleSegment : '';
   const companyName =
     orgWithName?.name ||
     structuredData.siteName.value ||

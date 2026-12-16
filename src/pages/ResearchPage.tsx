@@ -228,11 +228,75 @@ function fieldEvidenceLabel(status: FieldEvidenceStatus): string {
   }
 }
 
+function prospectCategoryLabel(category?: string): string {
+  switch (category) {
+    case 'creator':
+      return 'Creator';
+    case 'individual':
+      return 'Individual';
+    case 'organization':
+    default:
+      return 'Organization';
+  }
+}
+
+function relationshipRoleLabel(role?: string): string {
+  switch (role) {
+    case 'partner_collaborator':
+      return 'Partner / Collaborator';
+    case 'sponsor_funder':
+      return 'Sponsor / Funder';
+    case 'referral_source':
+      return 'Referral source';
+    case 'competitor_provider':
+      return 'Competitor';
+    case 'irrelevant':
+      return 'Irrelevant';
+    case 'potential_buyer':
+    default:
+      return 'Potential buyer';
+  }
+}
+
+function signalSourceLabel(sourceType?: string): string {
+  switch (sourceType) {
+    case 'docs_portal':
+      return 'Docs portal';
+    case 'careers_page':
+      return 'Careers';
+    case 'events_page':
+      return 'Events / CFP';
+    case 'announcement_blog':
+      return 'Blog / Changelog';
+    case 'product_page':
+      return 'Product page';
+    case 'creator_channel':
+      return 'Creator channel';
+    case 'company_homepage':
+      return 'Homepage';
+    case 'search_snippet':
+      return 'Search snippet';
+    default:
+      return 'Web source';
+  }
+}
+
 function parseCommaList(raw: string): string[] {
   return Array.from(
     new Set(
       raw
         .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+function parseSignalList(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(/[;\n|]+/)
         .map((s) => s.trim())
         .filter(Boolean)
     )
@@ -548,18 +612,22 @@ export function ResearchPage({
   }
 
   function toggleSuggestedSignal(label: string) {
-    const existing = parseCommaList(signalsInput);
+    const existing = parseSignalList(signalsInput);
     const exists = existing.some((s) => s.toLowerCase() === label.toLowerCase());
     const updated = exists
       ? existing.filter((s) => s.toLowerCase() !== label.toLowerCase())
       : [...existing, label];
-    setSignalsInput(updated.join(', '));
+    setSignalsInput(updated.join('; '));
   }
 
   async function handleSaveCustomService(e: FormEvent) {
     e.preventDefault();
     if (!customName.trim()) {
       setError('Enter a custom service name.');
+      return;
+    }
+    if (customDescription.trim().length < 5) {
+      setError('Enter a short service description (at least 5 characters).');
       return;
     }
     setError(null);
@@ -662,7 +730,7 @@ export function ResearchPage({
         isGlobal,
         selectedServiceIds: Array.from(selectedServiceIds),
         targetOrgTypes: combinedOrgTypes,
-        opportunitySignals: parseCommaList(signalsInput),
+        opportunitySignals: parseSignalList(signalsInput),
         targetRoles: rolesInput.trim(),
         desiredCount,
         category,
@@ -1136,7 +1204,7 @@ export function ResearchPage({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
                   <Layers className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                  <span>1. Service Catalogue (Categories A–G + Custom)</span>
+                  <span>1. Service Catalogue (Categories A–H)</span>
                 </div>
                 {catalog?.portfolioSummary && (
                   <a
@@ -1448,7 +1516,7 @@ export function ResearchPage({
               {suggestedSignalsFromServices.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {suggestedSignalsFromServices.map((sigLabel) => {
-                    const active = parseCommaList(signalsInput).some(
+                    const active = parseSignalList(signalsInput).some(
                       (s) => s.toLowerCase() === sigLabel.toLowerCase()
                     );
                     return (
@@ -2093,12 +2161,24 @@ export function ResearchPage({
                                 Imported
                               </span>
                             )}
+                            {prospect.prospectCategory && prospect.prospectCategory !== 'organization' && (
+                              <span className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                                · {prospectCategoryLabel(prospect.prospectCategory)}
+                              </span>
+                            )}
+
+                            {prospect.relationshipRole &&
+                              prospect.relationshipRole !== 'potential_buyer' && (
+                                <span className="text-[11px] font-medium text-teal-700 dark:text-teal-300">
+                                  · {relationshipRoleLabel(prospect.relationshipRole)}
+                                </span>
+                              )}
                           </div>
 
                           {/* Organization Types */}
                           {prospect.organizationTypes && prospect.organizationTypes.length > 0 && (
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                              <span className="text-slate-500 dark:text-slate-400">Org type:</span>
+                              <span className="text-slate-500 dark:text-slate-400">Profile:</span>
                               {prospect.organizationTypes.map((ot) => (
                                 <span
                                   key={ot}
@@ -2110,9 +2190,16 @@ export function ResearchPage({
                             </div>
                           )}
 
-                          {prospect.businessSummary && (
+                          {(prospect.businessSummary || prospect.primaryActivity) && (
                             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                              {prospect.businessSummary}
+                              {prospect.businessSummary || prospect.primaryActivity}
+                            </p>
+                          )}
+
+                          {prospect.whyWorthApproaching && (
+                            <p className="text-[11px] text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/40 border-l-2 border-blue-500 pl-2.5 py-1">
+                              <span className="font-semibold">Why approach:</span>{' '}
+                              {prospect.whyWorthApproaching}
                             </p>
                           )}
 
@@ -2132,6 +2219,7 @@ export function ResearchPage({
                               <div className="space-y-2">
                                 {opportunities.map((op) => {
                                   const opQual = qualificationBadgeMeta(op.qualificationStatus);
+                                  const sb = op.scoreBreakdown;
                                   return (
                                     <div
                                       key={op.serviceId}
@@ -2150,13 +2238,28 @@ export function ResearchPage({
                                           >
                                             {opQual.label}
                                           </span>
+                                          {op.relationshipRole &&
+                                            op.relationshipRole !== 'potential_buyer' && (
+                                              <span className="text-[10px] font-medium text-teal-700 dark:text-teal-300">
+                                                {relationshipRoleLabel(op.relationshipRole)}
+                                              </span>
+                                            )}
                                         </div>
                                         <p className="text-[11px] text-slate-600 dark:text-slate-300">
                                           {op.explanation || op.fitReason}
                                         </p>
                                       </div>
-                                      <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-                                        Score {op.commercialScore}/100 · Ev {op.evidenceConfidenceScore}%
+                                      <div className="text-right font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                                        <div>
+                                          Score {op.commercialScore}/100 · Ev {op.evidenceConfidenceScore}%
+                                        </div>
+                                        {sb && (
+                                          <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                                            Org {sb.orgFit} · Fit {sb.serviceRelevance} · Sig{' '}
+                                            {sb.opportunityEvidence} · Buyer {sb.decisionMakerRelevance}{' '}
+                                            · Contact {sb.contactConfidence}
+                                          </div>
+                                        )}
                                       </div>
                                     </div>
                                   );
@@ -2171,30 +2274,46 @@ export function ResearchPage({
                               <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                                 Evidence of Opportunity
                               </div>
-                              <div className="space-y-1">
+                              <div className="space-y-1.5">
                                 {allSignals.slice(0, 4).map((sig, idx) => {
                                   const sigHref = safeHttpUrl(sig.sourceUrl);
                                   return (
                                     <div
                                       key={`${sig.signalId}-${idx}`}
-                                      className="text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-baseline gap-x-2"
+                                      className="text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5"
                                     >
-                                      <span className="font-semibold text-slate-800 dark:text-slate-200">
-                                        {sig.label}:
-                                      </span>
-                                      <span className="italic text-slate-600 dark:text-slate-400">
-                                        &ldquo;{sig.evidenceSnippet}&rdquo;
-                                      </span>
-                                      {sigHref && (
-                                        <a
-                                          href={sigHref}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-0.5"
-                                        >
-                                          <span>source</span>
-                                          <ExternalLink className="h-2.5 w-2.5" />
-                                        </a>
+                                      <div className="flex flex-wrap items-baseline gap-x-2">
+                                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                          {sig.label}
+                                        </span>
+                                        {sig.sourceType && (
+                                          <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                            [{signalSourceLabel(sig.sourceType)}
+                                            {sig.confidenceLevel
+                                              ? ` · ${sig.confidenceLevel} confidence`
+                                              : ''}
+                                            {sig.detectedDate ? ` · ${sig.detectedDate}` : ''}]
+                                          </span>
+                                        )}
+                                        <span className="italic text-slate-600 dark:text-slate-400">
+                                          &ldquo;{sig.evidenceSnippet}&rdquo;
+                                        </span>
+                                        {sigHref && (
+                                          <a
+                                            href={sigHref}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-0.5"
+                                          >
+                                            <span>source</span>
+                                            <ExternalLink className="h-2.5 w-2.5" />
+                                          </a>
+                                        )}
+                                      </div>
+                                      {sig.whyItIndicatesOpportunity && (
+                                        <div className="text-[10px] text-slate-500 dark:text-slate-400 pl-2">
+                                          Why it matters: {sig.whyItIndicatesOpportunity}
+                                        </div>
                                       )}
                                     </div>
                                   );
@@ -2320,6 +2439,13 @@ export function ResearchPage({
                                 <span className="font-mono text-slate-900 dark:text-slate-100">
                                   {prospect.email || '—'}
                                 </span>
+                                {prospect.email &&
+                                  prospect.emailConfidence === 'published_generic' &&
+                                  prospect.fullName && (
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                      (Org inbox)
+                                    </span>
+                                  )}
 
                                 {prospect.phone && (
                                   <span className="font-mono text-slate-600 dark:text-slate-300">
@@ -2583,7 +2709,9 @@ export function ResearchPage({
                   Add Custom Service Offering
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Saved in Category H (Custom Services) and immediately usable in research queries.
+                  Saved in Category H (Custom Services). Only Service Name and Description are
+                  required — blank ICP, buyer categories, signals, exclusions, and queries are
+                  automatically derived.
                 </p>
               </div>
               <button
@@ -2620,14 +2748,15 @@ export function ResearchPage({
                   htmlFor="custom-svc-desc"
                   className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
                 >
-                  Description
+                  Description *
                 </label>
                 <input
                   id="custom-svc-desc"
                   type="text"
+                  required
                   value={customDescription}
                   onChange={(e) => setCustomDescription(e.target.value)}
-                  placeholder="What problem it solves and how it helps buyers"
+                  placeholder="What problem it solves, who benefits, and how it helps buyers"
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
                 />
               </div>

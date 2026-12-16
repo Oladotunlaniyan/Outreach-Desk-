@@ -103,6 +103,16 @@ const stringListTransform = (maxItems = 25) =>
       return Array.from(new Set(list.map((item) => item.trim()).filter(Boolean))).slice(0, maxItems);
     });
 
+const signalListTransform = (maxItems = 20) =>
+  z
+    .union([z.array(z.string().trim().min(1).max(160)), z.string().trim()])
+    .optional()
+    .default([])
+    .transform((val) => {
+      const list = Array.isArray(val) ? val : val.split(/[;|\n]+/);
+      return Array.from(new Set(list.map((item) => item.trim()).filter(Boolean))).slice(0, maxItems);
+    });
+
 export const createResearchJobSchema = z
   .object({
     industry: z.string().trim().max(120).optional().default(''),
@@ -111,7 +121,7 @@ export const createResearchJobSchema = z
     isGlobal: z.boolean().optional().default(false),
     selectedServiceIds: z.array(z.string().trim().min(1).max(120)).max(40).optional().default([]),
     targetOrgTypes: stringListTransform(20),
-    opportunitySignals: stringListTransform(20),
+    opportunitySignals: signalListTransform(20),
     customServices: z.array(createCustomServiceSchema).max(20).optional().default([]),
     targetRoles: z
       .union([z.array(z.string().trim().min(1).max(80)), z.string().trim()])
@@ -658,6 +668,11 @@ function extractSameOriginContactLinks(html: string, baseUrl: string, maxLinks =
     const pathAndQuery = `${resolved.pathname}${resolved.search}`.toLowerCase();
     const combined = `${pathAndQuery} ${anchorText}`;
 
+    // Skip deep blog article/tag/archive pages when allocating subpage crawl slots
+    if (/^\/(?:blog\/.+|posts?\/.+|articles?\/.+|tag\/|category\/|page\/\d+)/i.test(resolved.pathname)) {
+      continue;
+    }
+
     let score = 0;
     if (/\b(contact|contact-us|get-in-touch|reach-us|inquiry)\b/.test(combined)) score += 12;
     if (/\b(team|leadership|founders|people|staff|management|our-team|executives|partners|author|profile|organizers)\b/.test(combined)) {
@@ -667,7 +682,7 @@ function extractSameOriginContactLinks(html: string, baseUrl: string, maxLinks =
       score += 8;
     }
     if (/\b(about|about-us|company|who-we-are|overview|careers)\b/.test(combined)) score += 7;
-    if (/\b(services|solutions|practice|locations|offices)\b/.test(combined)) score += 5;
+    if (/\b(services|solutions|practice|pricing|product|platform|locations|offices)\b/.test(combined)) score += 5;
 
     if (score > 0) {
       seen.add(urlKey);
@@ -1099,9 +1114,12 @@ export async function crawlCandidateWebsite(
     return htmlForLinks ? res.body : '';
   };
 
-  // 1. Always crawl the landing / homepage first
+  // 1. Always crawl the organization's root homepage first, falling back to the hit URL
   let homeHtml = '';
-  const initialTargets = Array.from(new Set([valid.url.toString(), rootUrl]));
+  const isDeepArticleEntry = /^\/(?:blog|blogs|posts?|articles?|news|insights|tag|category)\/.+/i.test(
+    valid.url.pathname
+  );
+  const initialTargets = Array.from(new Set([rootUrl, valid.url.toString()]));
   for (const targetUrl of initialTargets) {
     if (signal?.aborted) break;
     if (crawledUrls.length > 0) break;
@@ -1111,7 +1129,7 @@ export async function crawlCandidateWebsite(
         homeHtml = recordFetchedPage(res, true);
       }
     } catch {
-      // Try next entry URL (e.g., rootUrl) or continue gracefully
+      // Try next entry URL or continue gracefully
     }
   }
 
@@ -1119,7 +1137,11 @@ export async function crawlCandidateWebsite(
   const MAX_TOTAL_PAGES = getEnvConfig().researchCrawlMaxPages;
   const baseForLinks = crawledUrls[0] || rootUrl;
   const subLinks = extractSameOriginContactLinks(homeHtml, baseForLinks, MAX_TOTAL_PAGES);
-  const filteredSubLinks = subLinks.filter(
+  const entrySubUrl =
+    !isDeepArticleEntry && normalizeCrawlUrlKey(valid.url.toString()) !== normalizeCrawlUrlKey(baseForLinks)
+      ? [valid.url.toString()]
+      : [];
+  const filteredSubLinks = Array.from(new Set([...entrySubUrl, ...subLinks])).filter(
     (u) => !crawledKeySet.has(normalizeCrawlUrlKey(u))
   );
 
@@ -2249,12 +2271,18 @@ CRITICAL ANTI-FABRICATION RULES:
       fallbackSourceUrl: verifiedName.evidence.sourceUrl || ev.candidate.website,
     });
 
+    const aiPages = buildDeterministicCandidatePages(ev);
     const evalSummary = evaluateOrganizationServices({
       company: companyName,
       domain: ev.candidate.domain,
       website: ev.crawl?.website || ev.candidate.website,
       businessSummary: verifiedSummary.value,
-      pages: buildDeterministicCandidatePages(ev),
+      pages: aiPages.map((p) => ({
+        url: p.url,
+        title: p.title,
+        text: p.text,
+        publishedDate: detExtras.structuredData.pageDates[p.url] || '',
+      })),
       snippet: ev.candidate.snippet,
       searchSourceUrl: ev.candidate.searchSourceUrl,
       decisionMakers,
@@ -2271,6 +2299,8 @@ CRITICAL ANTI-FABRICATION RULES:
       targetRoles: job.query.targetRoles || [],
       userOpportunitySignals: job.query.opportunitySignals || [],
       industry: job.query.industry,
+      hasChannelMeta: Boolean(ev.candidate.channelMeta),
+      discoveryCategory: job.query.category || 'businesses',
     });
 
     const finalScore =
@@ -2285,6 +2315,10 @@ CRITICAL ANTI-FABRICATION RULES:
       location: verifiedLocation.value,
       website: ev.crawl?.website || ev.candidate.website,
       businessSummary: verifiedSummary.value,
+      prospectCategory: evalSummary.prospectCategory,
+      relationshipRole: evalSummary.relationshipRole,
+      primaryActivity: evalSummary.primaryActivity,
+      whyWorthApproaching: evalSummary.whyWorthApproaching,
       organizationTypes: evalSummary.organizationTypes,
       qualificationStatus: evalSummary.qualificationStatus,
       rejectionReason: evalSummary.rejectionReason,
@@ -2456,7 +2490,7 @@ async function resolveDeterministicEmailWithVerification(
       candidatesToTry.push({
         email: descEmail,
         foundOnUrl: ev.candidate.channelMeta?.channelUrl || ev.candidate.searchSourceUrl,
-        sourceKind: 'snippet',
+        sourceKind: 'structured_data',
         method: 'youtube_channel_description',
         isRole: isRoleBasedEmail(descEmail),
       });
@@ -2622,12 +2656,14 @@ function buildProspectDecisionMakers(params: {
     seenNames.add(key);
 
     const parts = splitNameParts(cand.fullName);
-    const personalEmail = cand.email || '';
+    const personalEmail =
+      cand.email && !isRoleBasedEmail(cand.email) ? cand.email : '';
     const hasPersonalEmail = Boolean(personalEmail);
     const fallbackMatchesThisPerson =
       !hasPersonalEmail &&
       primaryEmail &&
       primaryEmailConfidence === 'verified_published' &&
+      !isRoleBasedEmail(primaryEmail) &&
       list.length === 0 &&
       det.identity.candidates.length === 1;
     const assignedEmail = hasPersonalEmail
@@ -2659,14 +2695,18 @@ function buildProspectDecisionMakers(params: {
 
   if (list.length === 0 && fallbackFullName.trim()) {
     const parts = splitNameParts(fallbackFullName);
+    const allowFallbackPersonalEmail =
+      Boolean(primaryEmail) &&
+      primaryEmailConfidence === 'verified_published' &&
+      !isRoleBasedEmail(primaryEmail);
     list.push({
       fullName: fallbackFullName.trim(),
       firstName: parts.firstName,
       lastName: parts.lastName,
       role: fallbackRole.trim(),
-      email: primaryEmail,
-      emailConfidence: primaryEmailConfidence,
-      emailVerification: primaryEmailVerification,
+      email: allowFallbackPersonalEmail ? primaryEmail : '',
+      emailConfidence: allowFallbackPersonalEmail ? primaryEmailConfidence : 'not_found',
+      ...(allowFallbackPersonalEmail ? { emailVerification: primaryEmailVerification } : {}),
       linkedinUrl: fallbackLinkedIn,
       sourceUrl: fallbackSourceUrl,
       extractionMethod: 'verified_primary_contact',
@@ -2799,7 +2839,12 @@ async function enrichCandidateDeterministically(
     domain: ev.candidate.domain,
     website: ev.crawl?.website || ev.candidate.website,
     businessSummary,
-    pages: pages.map((p) => ({ url: p.url, title: p.title, text: p.text })),
+    pages: pages.map((p) => ({
+      url: p.url,
+      title: p.title,
+      text: p.text,
+      publishedDate: det.structuredData.pageDates[p.url] || '',
+    })),
     snippet: ev.candidate.snippet,
     searchSourceUrl: ev.candidate.searchSourceUrl,
     decisionMakers,
@@ -2815,6 +2860,8 @@ async function enrichCandidateDeterministically(
     targetRoles: job.query.targetRoles || [],
     userOpportunitySignals: job.query.opportunitySignals || [],
     industry: job.query.industry,
+    hasChannelMeta: Boolean(ev.candidate.channelMeta),
+    discoveryCategory: job.query.category || 'businesses',
   });
 
   const finalRelevanceScore =
@@ -2849,6 +2896,10 @@ async function enrichCandidateDeterministically(
       location,
       website: ev.crawl?.website || ev.candidate.website,
       businessSummary,
+      prospectCategory: evalSummary.prospectCategory,
+      relationshipRole: evalSummary.relationshipRole,
+      primaryActivity: evalSummary.primaryActivity,
+      whyWorthApproaching: evalSummary.whyWorthApproaching,
       organizationTypes: evalSummary.organizationTypes,
       qualificationStatus: evalSummary.qualificationStatus,
       rejectionReason: evalSummary.rejectionReason,
@@ -3072,7 +3123,12 @@ async function runHybridBatchProspects(
       domain: ev.candidate.domain,
       website: prospect.website,
       businessSummary,
-      pages: pages.map((p) => ({ url: p.url, title: p.title, text: p.text })),
+      pages: pages.map((p) => ({
+        url: p.url,
+        title: p.title,
+        text: p.text,
+        publishedDate: det.structuredData.pageDates[p.url] || '',
+      })),
       snippet: ev.candidate.snippet,
       searchSourceUrl: ev.candidate.searchSourceUrl,
       decisionMakers,
@@ -3087,6 +3143,8 @@ async function runHybridBatchProspects(
       targetRoles: job.query.targetRoles || [],
       userOpportunitySignals: job.query.opportunitySignals || [],
       industry: job.query.industry,
+      hasChannelMeta: Boolean(ev.candidate.channelMeta),
+      discoveryCategory: job.query.category || 'businesses',
     });
 
     const finalRelevanceScore =
@@ -3109,6 +3167,10 @@ async function runHybridBatchProspects(
       emailVerification,
       fieldEvidence: mergedFieldEvidence,
       evidenceConfidence,
+      prospectCategory: evalSummary.prospectCategory,
+      relationshipRole: evalSummary.relationshipRole,
+      primaryActivity: evalSummary.primaryActivity,
+      whyWorthApproaching: evalSummary.whyWorthApproaching,
       organizationTypes: evalSummary.organizationTypes,
       qualificationStatus: evalSummary.qualificationStatus,
       rejectionReason: evalSummary.rejectionReason,
@@ -3667,6 +3729,11 @@ async function performModularDiscoveryForQuery(
     combined.push(cand);
   };
 
+  const resolvedServices = getJobResolvedServices(job);
+  const serviceWantsCreators = resolvedServices.some((svc) =>
+    svc.preferredCategories.includes('creators')
+  );
+
   if (includeExtraAdapters) {
     const adapterReq = {
       query: queryStr,
@@ -3681,9 +3748,9 @@ async function performModularDiscoveryForQuery(
     const directCandidates = await publicWebsiteAdapter.discover(adapterReq);
     for (const c of directCandidates) pushCandidate(c);
 
-    // 2. YouTube Data API v3 adapter when targeting creators (or explicitly injected)
+    // 2. YouTube Data API v3 adapter when targeting creators, creator-compatible services, or explicitly injected
     if (
-      (category === 'creators' || Boolean(deps.youtubeFetchFn)) &&
+      (category === 'creators' || serviceWantsCreators || Boolean(deps.youtubeFetchFn)) &&
       youtubeDiscoveryAdapter.isAvailable({
         youtubeApiKey: deps.youtubeApiKey,
         youtubeFetchFn: deps.youtubeFetchFn,
@@ -4714,6 +4781,10 @@ export function serializeResearchJob(job: LeadResearchJobDocument) {
       location: p.location,
       website: p.website,
       businessSummary: p.businessSummary,
+      prospectCategory: p.prospectCategory || 'organization',
+      relationshipRole: p.relationshipRole || 'potential_buyer',
+      primaryActivity: p.primaryActivity || '',
+      whyWorthApproaching: p.whyWorthApproaching || '',
       organizationTypes: p.organizationTypes || [],
       qualificationStatus: p.qualificationStatus || 'qualified',
       rejectionReason: p.rejectionReason || '',

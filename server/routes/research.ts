@@ -21,6 +21,7 @@ import {
   buildCatalogResponse,
   createCustomServiceSchema,
   customDocToServiceDefinition,
+  deriveCustomServiceBlueprint,
 } from '../utils/research/serviceCatalogue.ts';
 
 export const researchRouter = Router();
@@ -77,11 +78,8 @@ researchRouter.post('/services', async (req, res) => {
       data.serviceId?.trim() ||
       `custom-${slugBase || 'service'}-${crypto.randomUUID().slice(0, 6)}`;
 
-    const created = await CustomResearchService.create({
-      serviceId,
+    const blueprint = deriveCustomServiceBlueprint({
       name: data.name,
-      categoryId: data.categoryId || 'custom_services',
-      categoryName: data.categoryName || 'Custom Services',
       description: data.description,
       deliverables: data.deliverables,
       idealCustomerProfile: data.idealCustomerProfile,
@@ -91,6 +89,36 @@ researchRouter.post('/services', async (req, res) => {
       opportunitySignals: data.opportunitySignals,
       exclusionCriteria: data.exclusionCriteria,
       queryTemplates: data.queryTemplates,
+    });
+
+    const created = await CustomResearchService.create({
+      serviceId,
+      name: data.name,
+      categoryId: data.categoryId || 'custom_services',
+      categoryName: data.categoryName || 'Custom Services',
+      description: data.description,
+      deliverables: data.deliverables,
+      idealCustomerProfile: data.idealCustomerProfile || blueprint.idealCustomerProfile,
+      targetOrgTypes:
+        data.targetOrgTypes.length > 0 ? data.targetOrgTypes : blueprint.targetOrgTypes,
+      relevantIndustries:
+        data.relevantIndustries.length > 0
+          ? data.relevantIndustries
+          : blueprint.relevantIndustries,
+      decisionMakerRoles:
+        data.decisionMakerRoles.length > 0
+          ? data.decisionMakerRoles
+          : blueprint.decisionMakerRoles,
+      opportunitySignals:
+        data.opportunitySignals.length > 0
+          ? data.opportunitySignals
+          : blueprint.opportunitySignals.map((sig) => sig.label),
+      exclusionCriteria:
+        data.exclusionCriteria.length > 0
+          ? data.exclusionCriteria
+          : blueprint.exclusionCriteria,
+      queryTemplates:
+        data.queryTemplates.length > 0 ? data.queryTemplates : blueprint.queryTemplates,
     });
 
     res.status(201).json({

@@ -1020,6 +1020,23 @@ export interface ProspectEmailVerification {
 }
 
 export type QualificationStatus = 'qualified' | 'needs_review' | 'rejected';
+export type ProspectCategory = 'organization' | 'individual' | 'creator';
+export type ProspectRelationshipRole =
+  | 'potential_buyer'
+  | 'competitor_provider'
+  | 'partner_collaborator'
+  | 'sponsor_funder'
+  | 'referral_source'
+  | 'irrelevant';
+export type SignalConfidenceLevel = 'high' | 'medium' | 'low';
+
+export interface ServiceOpportunityScoreBreakdown {
+  orgFit: number;
+  serviceRelevance: number;
+  opportunityEvidence: number;
+  decisionMakerRelevance: number;
+  contactConfidence: number;
+}
 
 export interface ResearchServiceSignalDefinition {
   id: string;
@@ -1078,6 +1095,10 @@ export interface ProspectOpportunitySignalItem {
   evidenceSnippet: string;
   sourceUrl: string;
   matchedTerms: string[];
+  sourceType?: string;
+  detectedDate?: string;
+  confidenceLevel?: SignalConfidenceLevel;
+  whyItIndicatesOpportunity?: string;
 }
 
 export interface ProspectServiceOpportunityItem {
@@ -1086,9 +1107,11 @@ export interface ProspectServiceOpportunityItem {
   categoryId: string;
   categoryName: string;
   qualificationStatus: QualificationStatus;
+  relationshipRole?: ProspectRelationshipRole;
   fitScore: number;
   commercialScore: number;
   evidenceConfidenceScore: number;
+  scoreBreakdown?: ServiceOpportunityScoreBreakdown;
   fitReason: string;
   explanation: string;
   opportunitySignals: ProspectOpportunitySignalItem[];
@@ -1118,6 +1141,10 @@ export interface ResearchProspectItem {
   location: string;
   website: string;
   businessSummary: string;
+  prospectCategory?: ProspectCategory;
+  relationshipRole?: ProspectRelationshipRole;
+  primaryActivity?: string;
+  whyWorthApproaching?: string;
   organizationTypes?: string[];
   qualificationStatus?: QualificationStatus;
   rejectionReason?: string;

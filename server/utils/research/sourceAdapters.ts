@@ -360,6 +360,62 @@ export const publicDirectoryAdapter: DiscoverySourceAdapter = {
   },
 };
 
+const DEEP_EDITORIAL_PATH_RE =
+  /^\/(?:blog|blogs|posts?|articles?|news|insights|guides?|tutorials?|resources|magazine|press)\/.+/i;
+
+const ARTICLE_HEADLINE_PREFIX_RE =
+  /^(?:\d+\s+|top\s+\d+|best\s+|how\s+to\s+|why\s+|what\s+is\b|guide\s+to\b|complete\s+guide\b|introduction\s+to\b|a\s+guide\s+to\b|the\s+ultimate\b|the\s+complete\b)/i;
+
+const GENERIC_TITLE_TAIL_RE =
+  /^(?:blog|home|homepage|resources|articles|insights|news|docs|documentation|official website|guide|tutorials)$/i;
+
+function humanizeDomainBrand(domain: string): string {
+  const stem = domain.split('.')[0] || domain;
+  return stem
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function isArticleLikeHeadline(segment: string): boolean {
+  const trimmed = segment.trim();
+  if (!trimmed) return true;
+  const wordCount = trimmed.split(/\s+/).length;
+  if (wordCount > 6) return true;
+  if (ARTICLE_HEADLINE_PREFIX_RE.test(trimmed)) return true;
+  if (/\b(?:tools?|services|platforms?|ways|tips|examples|templates|trends)\s+(?:for|to|in|every)\b/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+export function deriveCompanyNameFromHit(title: string, domain: string): string {
+  const raw = (title || '').trim();
+  if (!raw) return humanizeDomainBrand(domain) || domain;
+
+  const segments = raw
+    .split(/\s*[|\-–—:]\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (segments.length > 0) {
+    const first = segments[0];
+    if (!isArticleLikeHeadline(first)) {
+      return first;
+    }
+    if (segments.length > 1) {
+      const last = segments[segments.length - 1];
+      const lastWords = last.split(/\s+/).length;
+      if (lastWords >= 1 && lastWords <= 4 && !GENERIC_TITLE_TAIL_RE.test(last) && !isArticleLikeHeadline(last)) {
+        return last;
+      }
+    }
+  }
+
+  return humanizeDomainBrand(domain) || domain;
+}
+
 export function mapWebHitToDiscoveryCandidate(
   hit: { title: string; url: string; snippet: string; query: string },
   sourceAdapter: 'tavily' | 'duckduckgo',
@@ -373,12 +429,17 @@ export function mapWebHitToDiscoveryCandidate(
   if (category === 'businesses' && isBusinessDirectoryOrSocial(domain)) {
     return null;
   }
+
+  const rootWebsite = `${valid.url.protocol}//${valid.url.host}/`;
+  const isDeepEditorial =
+    category === 'businesses' && DEEP_EDITORIAL_PATH_RE.test(valid.url.pathname);
+
   return {
     sourceAdapter,
     category,
-    company: hit.title.split(/[|\-–—:]/)[0]?.trim() || domain,
+    company: deriveCompanyNameFromHit(hit.title, domain),
     domain,
-    website: cleanUrl,
+    website: isDeepEditorial ? rootWebsite : cleanUrl,
     title: hit.title,
     snippet: hit.snippet,
     searchSourceUrl: cleanUrl,

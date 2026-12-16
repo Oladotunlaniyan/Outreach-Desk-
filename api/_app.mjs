@@ -772,7 +772,7 @@ var init_LoginAttempt = __esm({
 
 // server/models/LeadResearchJob.ts
 import mongoose12, { Schema as Schema12 } from "mongoose";
-var RESEARCH_JOB_STATUSES, EMAIL_CONFIDENCE_LEVELS, PROSPECT_REVIEW_STATUSES, RESEARCH_ENRICHMENT_MODES, DISCOVERY_CATEGORIES, FIELD_EVIDENCE_STATUSES, REGISTRY_FIELD_STATUSES, EVIDENCE_CONFIDENCE_TIERS, QUALIFICATION_STATUSES, ResearchChannelMetaSchema, ResearchCandidateSchema, FieldEvidenceEntrySchema, ProspectOpportunitySignalSchema, ProspectServiceOpportunitySchema, ProspectDecisionMakerSchema, ResearchProspectSchema, LeadResearchJobSchema, LeadResearchJob;
+var RESEARCH_JOB_STATUSES, EMAIL_CONFIDENCE_LEVELS, PROSPECT_REVIEW_STATUSES, RESEARCH_ENRICHMENT_MODES, DISCOVERY_CATEGORIES, FIELD_EVIDENCE_STATUSES, REGISTRY_FIELD_STATUSES, EVIDENCE_CONFIDENCE_TIERS, QUALIFICATION_STATUSES, PROSPECT_CATEGORIES, PROSPECT_RELATIONSHIP_ROLES, SIGNAL_CONFIDENCE_LEVELS, ResearchChannelMetaSchema, ResearchCandidateSchema, FieldEvidenceEntrySchema, ProspectOpportunitySignalSchema, ServiceOpportunityScoreBreakdownSchema, ProspectServiceOpportunitySchema, ProspectDecisionMakerSchema, ResearchProspectSchema, LeadResearchJobSchema, LeadResearchJob;
 var init_LeadResearchJob = __esm({
   "server/models/LeadResearchJob.ts"() {
     RESEARCH_JOB_STATUSES = [
@@ -812,6 +812,16 @@ var init_LeadResearchJob = __esm({
     ];
     EVIDENCE_CONFIDENCE_TIERS = ["high", "medium", "low", "none"];
     QUALIFICATION_STATUSES = ["qualified", "needs_review", "rejected"];
+    PROSPECT_CATEGORIES = ["organization", "individual", "creator"];
+    PROSPECT_RELATIONSHIP_ROLES = [
+      "potential_buyer",
+      "competitor_provider",
+      "partner_collaborator",
+      "sponsor_funder",
+      "referral_source",
+      "irrelevant"
+    ];
+    SIGNAL_CONFIDENCE_LEVELS = ["high", "medium", "low"];
     ResearchChannelMetaSchema = new Schema12(
       {
         platform: { type: String, default: "" },
@@ -866,7 +876,21 @@ var init_LeadResearchJob = __esm({
         label: { type: String, default: "" },
         evidenceSnippet: { type: String, default: "" },
         sourceUrl: { type: String, default: "" },
-        matchedTerms: { type: [String], default: [] }
+        matchedTerms: { type: [String], default: [] },
+        sourceType: { type: String, default: "" },
+        detectedDate: { type: String, default: "" },
+        confidenceLevel: { type: String, enum: SIGNAL_CONFIDENCE_LEVELS, default: "medium" },
+        whyItIndicatesOpportunity: { type: String, default: "" }
+      },
+      { _id: false }
+    );
+    ServiceOpportunityScoreBreakdownSchema = new Schema12(
+      {
+        orgFit: { type: Number, default: 0 },
+        serviceRelevance: { type: Number, default: 0 },
+        opportunityEvidence: { type: Number, default: 0 },
+        decisionMakerRelevance: { type: Number, default: 0 },
+        contactConfidence: { type: Number, default: 0 }
       },
       { _id: false }
     );
@@ -877,9 +901,15 @@ var init_LeadResearchJob = __esm({
         categoryId: { type: String, default: "" },
         categoryName: { type: String, default: "" },
         qualificationStatus: { type: String, enum: QUALIFICATION_STATUSES, default: "needs_review" },
+        relationshipRole: {
+          type: String,
+          enum: PROSPECT_RELATIONSHIP_ROLES,
+          default: "potential_buyer"
+        },
         fitScore: { type: Number, default: 0 },
         commercialScore: { type: Number, default: 0 },
         evidenceConfidenceScore: { type: Number, default: 0 },
+        scoreBreakdown: { type: ServiceOpportunityScoreBreakdownSchema, default: void 0 },
         fitReason: { type: String, default: "" },
         explanation: { type: String, default: "" },
         opportunitySignals: { type: [ProspectOpportunitySignalSchema], default: [] },
@@ -912,6 +942,18 @@ var init_LeadResearchJob = __esm({
         location: { type: String, default: "", trim: true, maxlength: 160 },
         website: { type: String, default: "", trim: true, maxlength: 500 },
         businessSummary: { type: String, default: "", trim: true, maxlength: 1e3 },
+        prospectCategory: {
+          type: String,
+          enum: PROSPECT_CATEGORIES,
+          default: "organization"
+        },
+        relationshipRole: {
+          type: String,
+          enum: PROSPECT_RELATIONSHIP_ROLES,
+          default: "potential_buyer"
+        },
+        primaryActivity: { type: String, default: "", trim: true, maxlength: 500 },
+        whyWorthApproaching: { type: String, default: "", trim: true, maxlength: 600 },
         organizationTypes: { type: [String], default: [] },
         qualificationStatus: { type: String, enum: QUALIFICATION_STATUSES, default: "qualified" },
         rejectionReason: { type: String, default: "", trim: true, maxlength: 400 },
@@ -10869,6 +10911,15 @@ function extractStructuredData(pages, now = /* @__PURE__ */ new Date()) {
   const persons = [];
   const socialUrls = [];
   const seenSocial = /* @__PURE__ */ new Set();
+  const pageDates = {};
+  const normalizeIsoDate = (raw) => {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    const isoMatch = trimmed.match(/(?:^|[^\d])(20\d{2}-\d{2}-\d{2})(?=[^\d]|$)/);
+    if (isoMatch) return isoMatch[1];
+    const ymMatch = trimmed.match(/(?:^|[^\d])(20\d{2}-\d{2})(?=[^\d]|$)/);
+    return ymMatch ? ymMatch[1] : "";
+  };
   let metaDescription = createExtractedField(null, "not_found", null, null, now);
   let metaAuthor = createExtractedField(null, "not_found", null, null, now);
   let metaLocation = createExtractedField(null, "not_found", null, null, now);
@@ -10957,6 +11008,10 @@ function extractStructuredData(pages, now = /* @__PURE__ */ new Date()) {
             });
           }
         }
+        if (!pageDates[page.url]) {
+          const ldDate = normalizeIsoDate(node.datePublished) || normalizeIsoDate(node.dateModified);
+          if (ldDate) pageDates[page.url] = ldDate;
+        }
         if (hasSchemaType(node, ["PostalAddress"]) && !metaLocation.value) {
           const loc = normalizePostalAddress(node);
           if (loc) {
@@ -11024,6 +11079,16 @@ function extractStructuredData(pages, now = /* @__PURE__ */ new Date()) {
         );
       }
     }
+    if (!pageDates[page.url]) {
+      const metaDate = normalizeIsoDate(meta.get("article:published_time")) || normalizeIsoDate(meta.get("og:updated_time")) || normalizeIsoDate(meta.get("date")) || normalizeIsoDate(meta.get("pubdate")) || normalizeIsoDate(meta.get("publish_date"));
+      if (metaDate) {
+        pageDates[page.url] = metaDate;
+      } else {
+        const timeTag = html.match(/<time\b[^>]*datetime\s*=\s*["']([^"']+)["']/i);
+        const dt = timeTag?.[1] ? normalizeIsoDate(timeTag[1]) : "";
+        if (dt) pageDates[page.url] = dt;
+      }
+    }
   }
   return {
     organizations,
@@ -11032,7 +11097,8 @@ function extractStructuredData(pages, now = /* @__PURE__ */ new Date()) {
     metaAuthor,
     metaLocation,
     siteName,
-    socialUrls
+    socialUrls,
+    pageDates
   };
 }
 function isPlausiblePhoneNumber(raw) {
@@ -11211,8 +11277,143 @@ var NON_PERSON_NAME_PHRASES = /* @__PURE__ */ new Set([
   "technical support",
   "business hours",
   "case studies",
+  "case study",
+  "use case",
+  "use cases",
   "blog posts",
-  "quick links"
+  "quick links",
+  "quick start",
+  "api reference",
+  "release notes",
+  "open source",
+  "best practices",
+  "tech stack",
+  "contact sales",
+  "free trial",
+  "free quote",
+  "dark mode",
+  "table of contents",
+  "next post",
+  "previous post",
+  "skip to",
+  "documentation services",
+  "developer relations",
+  "all categories",
+  "social media",
+  "video tools",
+  "content marketing",
+  "lead generation",
+  "user guide",
+  "getting started",
+  "product tour",
+  "pricing plans",
+  "key features"
+]);
+var NON_PERSON_SINGLE_WORDS = /* @__PURE__ */ new Set([
+  "use",
+  "case",
+  "cases",
+  "study",
+  "studies",
+  "guide",
+  "guides",
+  "tools",
+  "tool",
+  "docs",
+  "documentation",
+  "api",
+  "apis",
+  "sdk",
+  "sdks",
+  "pricing",
+  "blog",
+  "post",
+  "posts",
+  "article",
+  "articles",
+  "news",
+  "stack",
+  "mode",
+  "page",
+  "pages",
+  "cloud",
+  "platform",
+  "platforms",
+  "app",
+  "apps",
+  "software",
+  "services",
+  "service",
+  "company",
+  "team",
+  "hub",
+  "portal",
+  "forum",
+  "support",
+  "sales",
+  "marketing",
+  "engineering",
+  "product",
+  "products",
+  "design",
+  "video",
+  "audio",
+  "content",
+  "data",
+  "security",
+  "privacy",
+  "terms",
+  "cookie",
+  "cookies",
+  "faq",
+  "help",
+  "status",
+  "changelog",
+  "roadmap",
+  "overview",
+  "feature",
+  "features",
+  "solution",
+  "solutions",
+  "resource",
+  "resources",
+  "event",
+  "events",
+  "webinar",
+  "podcast",
+  "newsletter",
+  "report",
+  "ebook",
+  "whitepaper",
+  "template",
+  "templates",
+  "example",
+  "examples",
+  "demo",
+  "trial",
+  "quote",
+  "contact",
+  "about",
+  "home",
+  "login",
+  "signup",
+  "dashboard",
+  "analytics",
+  "integration",
+  "integrations",
+  "workflow",
+  "workflows",
+  "automation",
+  "tutorial",
+  "tutorials",
+  "reference",
+  "references",
+  "architecture",
+  "infrastructure",
+  "copyright",
+  "categories",
+  "comparison",
+  "alternatives"
 ]);
 var ROLE_KEYWORDS = [
   "head of developer relations",
@@ -11273,6 +11474,7 @@ var ROLE_KEYWORDS = [
   "grants lead",
   "co-founder",
   "cofounder",
+  "solo founder",
   "founder",
   "ceo",
   "cto",
@@ -11286,7 +11488,22 @@ var ROLE_KEYWORDS = [
   "director",
   "manager",
   "lead",
+  "organizer",
+  "curator",
   "creator",
+  "youtuber",
+  "podcaster",
+  "educator",
+  "instructor",
+  "trainer",
+  "speaker",
+  "coach",
+  "mentor",
+  "consultant",
+  "advisor",
+  "adviser",
+  "freelancer",
+  "entrepreneur",
   "host",
   "producer",
   "editor",
@@ -11303,6 +11520,7 @@ function isPlausiblePersonName(raw) {
   if (/\d/.test(cleaned)) return false;
   const words = cleaned.replace(/^(?:Dr\.|Mr\.|Ms\.|Mrs\.|Prof\.)\s+/i, "").split(/\s+/);
   if (words.length < 2 || words.length > 4) return false;
+  if (words.some((w) => NON_PERSON_SINGLE_WORDS.has(w.toLowerCase()))) return false;
   return words.every((w) => /^[A-Z][a-zA-Z'’-]{1,22}$/.test(w));
 }
 function cleanRoleLabel(raw) {
@@ -11371,7 +11589,7 @@ function extractIdentity(pages, structuredData, contacts, targetRoles, snippet =
     `((?:Dr\\.[ \\t]+)?[A-Z][a-zA-Z'\u2019-]+(?:[ \\t]+[A-Z][a-zA-Z'\u2019-]+){1,2})[ \\t]*[,|\u2013\u2014\\-][ \\t]*(${roleRegexAlt}(?:[ \\t]+(?:and|&|of)[ \\t]+[A-Za-z]{2,20})?)`,
     "g"
   );
-  const bylineRe = /\b(?:[Bb]y|[Aa]uthor|[Ll]ed [Bb]y|[Ff]ounded [Bb]y)[ \t]*[:\-]?[ \t]*((?:Dr\.[ \t]+)?[A-Z][a-zA-Z'’-]+(?:[ \t]+[A-Z][a-zA-Z'’-]+){1,2})/g;
+  const bylineRe = /(?:^|[\n|])[ \t]*(?:[Ww]ritten [Bb]y|[Aa]uthored [Bb]y|[Pp]osted [Bb]y|By|[Aa]uthor|[Ll]ed [Bb]y|[Ff]ounded [Bb]y)[ \t]*[:\-]?[ \t]*((?:Dr\.[ \t]+)?[A-Z][a-zA-Z'’-]+(?:[ \t]+[A-Z][a-zA-Z'’-]+){1,2})/g;
   for (const page of pages) {
     const isLeadershipPage = /(?:team|leadership|about|founder|people|author|profile)/i.test(page.url);
     const pageBonus = isLeadershipPage ? 14 : 4;
@@ -11764,21 +11982,31 @@ function extractExtractiveSummary(pages, structuredData, query, snippet = "", se
     });
   }
   const boilerplatePattern = /(?:cookie|privacy policy|terms of use|all rights reserved|subscribe to our newsletter|accept cookies|copyright ©)/i;
+  const isEditorialPageUrl = (urlStr) => /\/(?:blog|blogs|posts?|articles?|news|insights|tag|category)\b/i.test(urlStr);
   for (const page of pages) {
-    const isAboutOrServices = /(?:about|services|solutions|company|who-we-are)/i.test(page.url);
-    const pageWeight = isAboutOrServices ? 12 : page.url.endsWith("/") ? 8 : 4;
+    const isAboutOrServices = /(?:about|services|solutions|company|who-we-are|platform|product)/i.test(page.url);
+    const isEditorial = isEditorialPageUrl(page.url);
+    let isRootHome = false;
+    try {
+      const parsed = new URL(page.url);
+      isRootHome = parsed.pathname === "/" || parsed.pathname === "";
+    } catch {
+      isRootHome = page.url.endsWith("/");
+    }
+    const pageWeight = isEditorial ? -14 : isAboutOrServices ? 18 : isRootHome ? 15 : 4;
     const lines = page.text.split(/\n+/).map((l) => l.replace(/\s+/g, " ").trim()).filter((l) => l.length >= 30 && l.length <= 420 && !boilerplatePattern.test(l));
     for (const line of lines) {
       if (line.split(/\s+/).length < 5) continue;
       if (/^[a-z0-9._%+-]+@[a-z0-9.-]+$/i.test(line)) continue;
+      if (/^(?:top\s+\d+|best\s+\d+|\d+\s+(?:best|top)\b)/i.test(line)) continue;
       const lower = line.toLowerCase();
       const kwMatches = keywords.filter((k) => lower.includes(k)).length;
-      const descriptorBoost = /\b(specializ|provid|build|help|deliver|design|consult|clinic|agency|studio|platform|founder|serving|partner|creat)\w*\b/i.test(
+      const descriptorBoost = /\b(specializ|provid|build|help|deliver|design|consult|clinic|agency|studio|platform|founder|serving|partner|creat|empower|enable)\w*\b/i.test(
         line
       ) ? 6 : 0;
       candidates.push({
         text: line.slice(0, 340),
-        score: pageWeight + kwMatches * 9 + descriptorBoost + (line.length >= 60 ? 4 : 0),
+        score: pageWeight + kwMatches * (isEditorial ? 2 : 9) + descriptorBoost + (line.length >= 60 ? 4 : 0),
         sourceUrl: page.url,
         status: "page_extracted",
         extractionMethod: isAboutOrServices ? "extractive_about_paragraph" : "extractive_page_paragraph"
@@ -11844,7 +12072,9 @@ function runDeterministicCandidateEnrichment(input) {
     now
   );
   const orgWithName = structuredData.organizations.find((o) => o.name);
-  const pageTitleName = input.pages[0]?.title?.split(/[|\-–—]/)[0]?.trim() || "";
+  const rawTitleSegment = input.pages[0]?.title?.split(/[|\-–—]/)[0]?.trim() || "";
+  const looksLikeArticleHeadline = rawTitleSegment.split(/\s+/).length > 6 || /^(?:\d+\s+|top\s+\d+|best\s+|how\s+to\s+|why\s+|what\s+is\b|guide\s+to\b)/i.test(rawTitleSegment);
+  const pageTitleName = !looksLikeArticleHeadline ? rawTitleSegment : "";
   const companyName = orgWithName?.name || structuredData.siteName.value || pageTitleName || input.fallbackCompany || input.baseDomain;
   mergeRegistryField(
     registry,
@@ -12163,6 +12393,43 @@ var publicDirectoryAdapter = {
     return out;
   }
 };
+var DEEP_EDITORIAL_PATH_RE = /^\/(?:blog|blogs|posts?|articles?|news|insights|guides?|tutorials?|resources|magazine|press)\/.+/i;
+var ARTICLE_HEADLINE_PREFIX_RE = /^(?:\d+\s+|top\s+\d+|best\s+|how\s+to\s+|why\s+|what\s+is\b|guide\s+to\b|complete\s+guide\b|introduction\s+to\b|a\s+guide\s+to\b|the\s+ultimate\b|the\s+complete\b)/i;
+var GENERIC_TITLE_TAIL_RE = /^(?:blog|home|homepage|resources|articles|insights|news|docs|documentation|official website|guide|tutorials)$/i;
+function humanizeDomainBrand(domain) {
+  const stem = domain.split(".")[0] || domain;
+  return stem.split(/[-_]+/).filter(Boolean).map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
+}
+function isArticleLikeHeadline(segment) {
+  const trimmed = segment.trim();
+  if (!trimmed) return true;
+  const wordCount = trimmed.split(/\s+/).length;
+  if (wordCount > 6) return true;
+  if (ARTICLE_HEADLINE_PREFIX_RE.test(trimmed)) return true;
+  if (/\b(?:tools?|services|platforms?|ways|tips|examples|templates|trends)\s+(?:for|to|in|every)\b/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+function deriveCompanyNameFromHit(title, domain) {
+  const raw = (title || "").trim();
+  if (!raw) return humanizeDomainBrand(domain) || domain;
+  const segments = raw.split(/\s*[|\-–—:]\s*/).map((s) => s.trim()).filter(Boolean);
+  if (segments.length > 0) {
+    const first = segments[0];
+    if (!isArticleLikeHeadline(first)) {
+      return first;
+    }
+    if (segments.length > 1) {
+      const last = segments[segments.length - 1];
+      const lastWords = last.split(/\s+/).length;
+      if (lastWords >= 1 && lastWords <= 4 && !GENERIC_TITLE_TAIL_RE.test(last) && !isArticleLikeHeadline(last)) {
+        return last;
+      }
+    }
+  }
+  return humanizeDomainBrand(domain) || domain;
+}
 function mapWebHitToDiscoveryCandidate(hit, sourceAdapter, category) {
   const valid = validatePublicHttpUrl(hit.url);
   if (!valid.ok) return null;
@@ -12172,12 +12439,14 @@ function mapWebHitToDiscoveryCandidate(hit, sourceAdapter, category) {
   if (category === "businesses" && isBusinessDirectoryOrSocial(domain)) {
     return null;
   }
+  const rootWebsite = `${valid.url.protocol}//${valid.url.host}/`;
+  const isDeepEditorial = category === "businesses" && DEEP_EDITORIAL_PATH_RE.test(valid.url.pathname);
   return {
     sourceAdapter,
     category,
-    company: hit.title.split(/[|\-–—:]/)[0]?.trim() || domain,
+    company: deriveCompanyNameFromHit(hit.title, domain),
     domain,
-    website: cleanUrl,
+    website: isDeepEditorial ? rootWebsite : cleanUrl,
     title: hit.title,
     snippet: hit.snippet,
     searchSourceUrl: cleanUrl,
@@ -12198,20 +12467,157 @@ var PORTFOLIO_CAPABILITIES_SUMMARY = {
   ]
 };
 var ORGANIZATION_TYPE_OPTIONS = [
-  { id: "startup", label: "Startups", keywords: ["startup", "seed", "series a", "series b", "mvp", "early-stage", "venture", "founder"] },
-  { id: "saas", label: "SaaS Companies", keywords: ["saas", "subscription", "cloud platform", "b2b software", "workspace", "dashboard", "crm"] },
-  { id: "tech_company", label: "Technology Companies", keywords: ["software", "engineering", "platform", "technology", "digital product", "tech company"] },
-  { id: "devtools_api", label: "Developer Tools & APIs", keywords: ["api", "sdk", "cli", "developer", "devtools", "docs", "webhook", "documentation", "sandbox"] },
-  { id: "cloud_infra", label: "Cloud & Infrastructure", keywords: ["cloud", "infrastructure", "devops", "kubernetes", "serverless", "hosting", "observability"] },
-  { id: "web3_protocol", label: "Web3 & P2P Protocols", keywords: ["web3", "protocol", "blockchain", "decentralized", "p2p", "ecosystem", "grants", "hackathon"] },
-  { id: "open_source", label: "Open-Source Projects", keywords: ["open source", "open-source", "github", "contributors", "maintainer", "mit license", "apache"] },
-  { id: "sme_business", label: "SMEs & Established Businesses", keywords: ["agency", "firm", "services", "consulting", "clinic", "retail", "commerce", "smb", "sme"] },
-  { id: "ngo_foundation", label: "NGOs & Educational Foundations", keywords: ["nonprofit", "non-profit", "ngo", "foundation", "fellowship", "impact", "charity", "civic"] },
-  { id: "university_edu", label: "Universities & Training Orgs", keywords: ["university", "college", "campus", "faculty", "department", "bootcamp", "academy", "school"] },
-  { id: "conference_event", label: "Conferences & Event Organizers", keywords: ["conference", "summit", "devfest", "hackathon", "symposium", "meetup", "call for speakers", "cfp"] },
-  { id: "accelerator_hub", label: "Accelerators & Innovation Hubs", keywords: ["accelerator", "incubator", "innovation hub", "venture studio", "tech hub", "coworking"] },
-  { id: "tech_community", label: "Developer & Tech Communities", keywords: ["community", "chapter", "gdg", "guild", "network", "ambassador", "collective"] },
-  { id: "creator_media", label: "Developer Educators & Media", keywords: ["youtube", "newsletter", "podcast", "tutorial", "educator", "course", "media"] }
+  {
+    id: "startup",
+    label: "Startups & Scaleups",
+    keywords: ["startup", "scaleup", "seed", "series a", "series b", "mvp", "early-stage", "venture", "founder"]
+  },
+  {
+    id: "saas",
+    label: "SaaS & Cloud Products",
+    keywords: ["saas", "subscription", "cloud platform", "b2b software", "workspace", "dashboard", "crm"]
+  },
+  {
+    id: "tech_company",
+    label: "Technology Companies",
+    keywords: ["software", "engineering", "platform", "technology", "digital product", "tech company"]
+  },
+  {
+    id: "devtools_api",
+    label: "Developer Tools & APIs",
+    keywords: ["api", "sdk", "cli", "developer", "devtools", "docs", "webhook", "documentation", "sandbox"]
+  },
+  {
+    id: "cloud_infra",
+    label: "Cloud & Infrastructure",
+    keywords: ["cloud", "infrastructure", "devops", "kubernetes", "serverless", "hosting", "observability"]
+  },
+  {
+    id: "web3_protocol",
+    label: "Web3 & P2P Protocols",
+    keywords: ["web3", "protocol", "blockchain", "decentralized", "p2p", "ecosystem", "grants", "hackathon"]
+  },
+  {
+    id: "open_source",
+    label: "Open-Source Projects",
+    keywords: ["open source", "open-source", "github", "contributors", "maintainer", "mit license", "apache"]
+  },
+  {
+    id: "sme_business",
+    label: "SMEs & Non-Tech Businesses",
+    keywords: [
+      "clinic",
+      "dental",
+      "retail",
+      "ecommerce",
+      "e-commerce",
+      "logistics",
+      "hospitality",
+      "real estate",
+      "services",
+      "smb",
+      "sme",
+      "local business",
+      "practice",
+      "firm"
+    ]
+  },
+  {
+    id: "agency_consultancy",
+    label: "Agencies, Studios & Consultancies",
+    keywords: [
+      "marketing agency",
+      "design agency",
+      "creative studio",
+      "digital agency",
+      "branding studio",
+      "consultancy",
+      "advisory firm",
+      "pr agency"
+    ]
+  },
+  {
+    id: "enterprise_corp",
+    label: "Enterprises & Corporate Teams",
+    keywords: [
+      "enterprise",
+      "corporation",
+      "fortune 500",
+      "global enterprise",
+      "corporate innovation",
+      "learning and development",
+      "l&d"
+    ]
+  },
+  {
+    id: "individual_founder",
+    label: "Individuals, Founders & Freelancers",
+    keywords: [
+      "independent consultant",
+      "freelancer",
+      "solo founder",
+      "personal brand",
+      "career coach",
+      "business coach",
+      "author",
+      "keynote speaker",
+      "portfolio"
+    ]
+  },
+  {
+    id: "creator_media",
+    label: "Creators, YouTubers & Media",
+    keywords: [
+      "youtube",
+      "youtuber",
+      "content creator",
+      "creator",
+      "influencer",
+      "newsletter",
+      "substack",
+      "podcast",
+      "podcaster",
+      "tutorial",
+      "educator",
+      "course",
+      "media"
+    ]
+  },
+  {
+    id: "ngo_foundation",
+    label: "NGOs, Nonprofits & Foundations",
+    keywords: ["nonprofit", "non-profit", "ngo", "foundation", "fellowship", "impact", "charity", "civic"]
+  },
+  {
+    id: "university_edu",
+    label: "Universities, Bootcamps & Training Orgs",
+    keywords: ["university", "college", "campus", "faculty", "department", "bootcamp", "academy", "school", "cohort"]
+  },
+  {
+    id: "conference_event",
+    label: "Conferences & Hackathon Organizers",
+    keywords: ["conference", "summit", "devfest", "hackathon", "buildathon", "symposium", "meetup", "call for speakers", "cfp"]
+  },
+  {
+    id: "accelerator_hub",
+    label: "Accelerators & Innovation Hubs",
+    keywords: ["accelerator", "incubator", "innovation hub", "venture studio", "tech hub", "coworking"]
+  },
+  {
+    id: "vc_investor",
+    label: "VCs & Ecosystem Backers",
+    keywords: ["venture capital", "vc firm", "angel network", "ecosystem fund", "seed fund", "portfolio companies"]
+  },
+  {
+    id: "tech_community",
+    label: "Communities & Membership Orgs",
+    keywords: ["community", "chapter", "gdg", "guild", "network", "ambassador", "collective", "membership", "association"]
+  },
+  {
+    id: "public_sector",
+    label: "Government & Public-Sector Programmes",
+    keywords: ["government", "public sector", "municipality", "ministry", "civic tech", "digital public", "city innovation"]
+  }
 ];
 var SERVICE_CATEGORIES = [
   {
@@ -12219,8 +12625,25 @@ var SERVICE_CATEGORIES = [
     code: "A",
     name: "Software Engineering & Development",
     description: "Frontend, full-stack Next.js/React apps, SaaS platforms, MVPs, internal dashboards, community portals, API integrations, and Web3/P2P prototypes.",
-    defaultOrgTypes: ["startup", "saas", "tech_company", "sme_business", "ngo_foundation"],
-    defaultRoles: ["CTO", "Head of Engineering", "Product Manager", "Product Director", "Founder", "CEO", "Operations Director"]
+    defaultOrgTypes: [
+      "startup",
+      "saas",
+      "tech_company",
+      "sme_business",
+      "agency_consultancy",
+      "individual_founder",
+      "creator_media",
+      "ngo_foundation"
+    ],
+    defaultRoles: [
+      "CTO",
+      "Head of Engineering",
+      "Product Manager",
+      "Product Director",
+      "Founder",
+      "CEO",
+      "Operations Director"
+    ]
   },
   {
     id: "developer_relations",
@@ -12228,47 +12651,136 @@ var SERVICE_CATEGORIES = [
     name: "Developer Relations & Advocacy",
     description: "DevRel strategy, developer advocacy, onboarding, DX improvement, community activation, feedback programmes, and ecosystem adoption.",
     defaultOrgTypes: ["devtools_api", "cloud_infra", "web3_protocol", "open_source", "saas", "startup"],
-    defaultRoles: ["Head of Developer Relations", "Developer Experience Lead", "Developer Advocacy Lead", "Head of Growth", "VP Marketing", "Product Marketing Director", "CTO"]
+    defaultRoles: [
+      "Head of Developer Relations",
+      "Developer Experience Lead",
+      "Developer Advocacy Lead",
+      "Head of Growth",
+      "VP Marketing",
+      "Product Marketing Director",
+      "CTO"
+    ]
   },
   {
     id: "technical_content",
     code: "C",
     name: "Technical Documentation & Content",
     description: "Technical & API documentation, developer tutorials, engineering articles, video demos, product walkthroughs, and onboarding guides.",
-    defaultOrgTypes: ["devtools_api", "saas", "open_source", "cloud_infra", "startup", "tech_company"],
-    defaultRoles: ["Head of Content", "Technical Content Manager", "Developer Relations Lead", "Developer Education Lead", "Developer Experience Lead", "Marketing Director", "CTO"]
+    defaultOrgTypes: [
+      "devtools_api",
+      "saas",
+      "open_source",
+      "cloud_infra",
+      "startup",
+      "tech_company",
+      "creator_media"
+    ],
+    defaultRoles: [
+      "Head of Content",
+      "Technical Content Manager",
+      "Developer Relations Lead",
+      "Developer Education Lead",
+      "Developer Experience Lead",
+      "Marketing Director",
+      "CTO"
+    ]
   },
   {
     id: "developer_education",
     code: "D",
     name: "Developer Education, Training & Speaking",
     description: "Technical workshops, developer training, conference speaking, keynotes, university tech training, mentorship, and bootcamps.",
-    defaultOrgTypes: ["university_edu", "conference_event", "tech_community", "ngo_foundation", "accelerator_hub", "tech_company"],
-    defaultRoles: ["Programme Director", "Training Manager", "Learning and Development Lead", "Conference Organizer", "Event Director", "Community Lead", "University Department Head", "Partnership Manager"]
+    defaultOrgTypes: [
+      "university_edu",
+      "conference_event",
+      "tech_community",
+      "ngo_foundation",
+      "accelerator_hub",
+      "enterprise_corp",
+      "tech_company"
+    ],
+    defaultRoles: [
+      "Programme Director",
+      "Training Manager",
+      "Learning and Development Lead",
+      "Conference Organizer",
+      "Event Director",
+      "Community Lead",
+      "University Department Head",
+      "Partnership Manager"
+    ]
   },
   {
     id: "community_building",
     code: "E",
     name: "Community Building & Management",
     description: "Developer community strategy, operations, growth, retention, university tech clubs, campus ambassador programmes, and community resource portals.",
-    defaultOrgTypes: ["tech_community", "devtools_api", "web3_protocol", "open_source", "university_edu", "accelerator_hub"],
-    defaultRoles: ["Head of Community", "Community Lead", "Community Manager", "Developer Ecosystem Manager", "Programme Manager", "Partnerships Lead"]
+    defaultOrgTypes: [
+      "tech_community",
+      "devtools_api",
+      "web3_protocol",
+      "open_source",
+      "university_edu",
+      "accelerator_hub",
+      "creator_media"
+    ],
+    defaultRoles: [
+      "Head of Community",
+      "Community Lead",
+      "Community Manager",
+      "Developer Ecosystem Manager",
+      "Programme Manager",
+      "Partnerships Lead"
+    ]
   },
   {
     id: "events_hackathons",
     code: "F",
     name: "Events, Hackathons & Ecosystem Programmes",
     description: "Hackathon planning & execution, developer events, conferences, campus programmes, ecosystem initiatives, and event partnerships.",
-    defaultOrgTypes: ["conference_event", "web3_protocol", "devtools_api", "accelerator_hub", "university_edu", "tech_community"],
-    defaultRoles: ["Event Director", "Head of Events", "Hackathon Lead", "Developer Marketing Lead", "Ecosystem Lead", "Partnerships Manager", "Community Lead"]
+    defaultOrgTypes: [
+      "conference_event",
+      "web3_protocol",
+      "devtools_api",
+      "accelerator_hub",
+      "vc_investor",
+      "university_edu",
+      "tech_community",
+      "public_sector"
+    ],
+    defaultRoles: [
+      "Event Director",
+      "Head of Events",
+      "Hackathon Lead",
+      "Developer Marketing Lead",
+      "Ecosystem Lead",
+      "Partnerships Manager",
+      "Community Lead"
+    ]
   },
   {
     id: "technical_consulting",
     code: "G",
     name: "Technical Consulting & Advisory",
     description: "Product consulting, technical project planning, DX & onboarding reviews, docs audits, and community/ecosystem strategy advisory.",
-    defaultOrgTypes: ["startup", "saas", "devtools_api", "web3_protocol", "ngo_foundation", "sme_business"],
-    defaultRoles: ["CTO", "VP Engineering", "Head of Product", "Head of Developer Relations", "Founder", "Operations Director"]
+    defaultOrgTypes: [
+      "startup",
+      "saas",
+      "devtools_api",
+      "web3_protocol",
+      "sme_business",
+      "agency_consultancy",
+      "ngo_foundation",
+      "individual_founder"
+    ],
+    defaultRoles: [
+      "CTO",
+      "VP Engineering",
+      "Head of Product",
+      "Head of Developer Relations",
+      "Founder",
+      "Operations Director"
+    ]
   }
 ];
 var SIGNALS = {
@@ -12276,64 +12788,202 @@ var SIGNALS = {
     id: "hiring_scaling",
     label: "Hiring engineers or expanding product team",
     description: "Careers or team pages mentioning open engineering, product, or frontend roles.",
-    patterns: ["hiring", "careers", "open roles", "join our team", "software engineer", "frontend", "full-stack"],
-    weight: 14
+    patterns: [
+      "hiring engineers",
+      "software engineer",
+      "frontend engineer",
+      "full-stack engineer",
+      "careers",
+      "open roles",
+      "engineering team"
+    ],
+    weight: 14,
+    whyTemplate: "Active engineering hiring or team growth signals delivery backlog where external product engineering adds immediate capacity."
   },
   newProductLaunch: {
     id: "product_launch",
     label: "New product, portal, or MVP launch",
     description: "Announcements about beta releases, new web portals, SaaS launches, or digital transformation.",
-    patterns: ["beta", "launch", "introducing", "new platform", "web app", "portal", "dashboard", "digital product", "prototype"],
-    weight: 16
+    patterns: [
+      "public beta",
+      "launching",
+      "new platform",
+      "web app",
+      "mvp",
+      "client portal",
+      "digital product",
+      "introducing",
+      "early access"
+    ],
+    weight: 16,
+    whyTemplate: "Shipping or expanding a digital product, portal, or MVP creates direct demand for frontend, full-stack, and architecture execution."
   },
   legacyOrWeakWeb: {
     id: "web_modernization",
-    label: "Active services business needing modern web tools/dashboards",
+    label: "Digital transformation, booking, or portal modernization",
     description: "Organizations managing bookings, workflows, resource libraries, or customer portals online.",
-    patterns: ["book online", "client portal", "resource hub", "workflow", "operations", "appointment", "member portal", "custom software"],
-    weight: 12
+    patterns: [
+      "book online",
+      "client portal",
+      "member portal",
+      "resource hub",
+      "digital transformation",
+      "modernize",
+      "migration",
+      "workflow automation",
+      "custom software",
+      "dashboard"
+    ],
+    weight: 15,
+    whyTemplate: "Operational workflows, member portals, or modernization efforts indicate realistic budget for custom web platforms and integrations."
+  },
+  apiIntegrations: {
+    id: "api_integrations",
+    label: "API integrations, automation, or platform upgrades",
+    description: "Product announcements around integrations, webhooks, CRM/payment sync, or infrastructure upgrades.",
+    patterns: ["integrations", "webhooks", "automation", "sync", "checkout", "payment portal", "api integration"],
+    weight: 14,
+    whyTemplate: "Expanding third-party integrations or operational automation often requires dedicated engineering and custom connector builds."
   },
   apiOrSdkSurface: {
     id: "api_sdk_surface",
     label: "Public API, SDK, or developer platform",
     description: "Mentions of REST/GraphQL APIs, SDKs, CLI tools, webhooks, or developer portals.",
-    patterns: ["api", "sdk", "cli", "developer portal", "webhooks", "sandbox", "quickstart", "documentation", "docs"],
-    weight: 18
+    patterns: [
+      "rest api",
+      "graphql",
+      "sdk",
+      "cli",
+      "developer portal",
+      "webhooks",
+      "sandbox",
+      "quickstart",
+      "api reference",
+      "open source"
+    ],
+    weight: 18,
+    whyTemplate: "Operating a public API, SDK, or developer portal creates ongoing need for developer onboarding, docs, tutorials, and DevRel advocacy."
   },
   developerAdoptionPush: {
     id: "developer_adoption",
-    label: "Developer ecosystem, grants, or ambassador growth",
-    description: "Signals of growing developer adoption, ecosystem funds, community Discord/Slack, or contributor onboarding.",
-    patterns: ["developer community", "ecosystem", "ambassador", "grants", "bounty", "contributors", "discord", "devrel", "developer advocate"],
-    weight: 18
+    label: "Developer ecosystem, DevRel, grants, or ambassador growth",
+    description: "Signals of growing developer adoption, ecosystem funds, DevRel hiring, or contributor onboarding.",
+    patterns: [
+      "developer community",
+      "developer ecosystem",
+      "ambassador",
+      "grants",
+      "bounty",
+      "contributors",
+      "devrel",
+      "developer advocate",
+      "developer experience"
+    ],
+    weight: 18,
+    whyTemplate: "Explicit investment in developer adoption, grants, or DevRel demonstrates active budget for advocacy, DX, and community programmes."
   },
   docsAndTutorialsNeeded: {
     id: "docs_tutorials",
-    label: "Active technical blog, changelog, or guides hub",
+    label: "Technical documentation, changelog, or guides hub",
     description: "Company publishes changelog, tutorials, guides, or API reference materials for technical users.",
-    patterns: ["tutorial", "guide", "changelog", "getting started", "api reference", "walkthrough", "blog", "resources"],
-    weight: 15
+    patterns: [
+      "api reference",
+      "changelog",
+      "getting started",
+      "quickstart",
+      "sdk guide",
+      "developer docs",
+      "technical writer",
+      "walkthrough",
+      "release notes"
+    ],
+    weight: 16,
+    whyTemplate: "Maintaining an API changelog, quickstart hub, or developer guides for a technical product points to continuous documentation & tutorial needs."
   },
   workshopOrSpeakerCall: {
     id: "speaker_workshop",
     label: "Conferences, workshops, CFPs, or training programmes",
     description: "Event schedule, call for speakers, bootcamp curriculum, university seminar, or training calendar.",
-    patterns: ["workshop", "bootcamp", "training", "conference", "call for speakers", "cfp", "speakers", "agenda", "curriculum", "cohort", "mentorship"],
-    weight: 18
+    patterns: [
+      "workshop",
+      "bootcamp",
+      "training",
+      "conference",
+      "call for speakers",
+      "cfp",
+      "speakers",
+      "curriculum",
+      "cohort",
+      "mentorship",
+      "upskilling"
+    ],
+    weight: 18,
+    whyTemplate: "Active training cohorts, workshops, or speaker calls indicate direct demand for external technical instructors, curriculum, or speakers."
+  },
+  communityGrowthPush: {
+    id: "community_growth",
+    label: "Community expansion, ambassador chapters, or engagement initiatives",
+    description: "Hiring community managers, launching ambassador cohorts, campus chapters, or member hubs.",
+    patterns: [
+      "ambassador programme",
+      "ambassador program",
+      "campus chapter",
+      "community manager",
+      "community lead",
+      "member hub",
+      "fellowship",
+      "user group",
+      "guild",
+      "community events"
+    ],
+    weight: 18,
+    whyTemplate: "Launching chapters, fellowships, or hiring community roles confirms active programme expansion rather than a passive chat link."
   },
   hackathonOrCampus: {
     id: "hackathon_campus",
-    label: "Hackathons, campus chapters, or ecosystem programmes",
-    description: "Mentions of hackathons, buildathons, demo days, student chapters, or partner sponsorships.",
-    patterns: ["hackathon", "buildathon", "demo day", "campus", "student", "fellowship", "accelerator", "incubator", "sponsor"],
-    weight: 18
+    label: "Hackathons, demo days, or ecosystem programmes",
+    description: "Mentions of hackathons, buildathons, demo days, innovation challenges, or partner sponsorships.",
+    patterns: [
+      "hackathon",
+      "buildathon",
+      "demo day",
+      "innovation challenge",
+      "campus",
+      "fellowship",
+      "accelerator",
+      "incubator",
+      "partner tracks",
+      "sponsor"
+    ],
+    weight: 18,
+    whyTemplate: "Running hackathons, buildathons, or demo days indicates active organizer budget for tracks, workshops, judging, and ecosystem ops."
+  },
+  advisoryAndMigrationNeed: {
+    id: "advisory_migration",
+    label: "Architecture scaling, migration, or DX/onboarding audit need",
+    description: "Signals of platform migration, technical debt, multi-team scaling, or fractional technical leadership.",
+    patterns: [
+      "migration",
+      "architecture",
+      "scaling",
+      "technical debt",
+      "fractional cto",
+      "advisory",
+      "onboarding",
+      "developer experience",
+      "audit",
+      "roadmap"
+    ],
+    weight: 16,
+    whyTemplate: "Scaling architecture, migrating platforms, or resolving onboarding friction creates strong buy-in for senior technical consulting."
   },
   web3OrP2P: {
     id: "web3_p2p",
     label: "Decentralized, Web3, or peer-to-peer architecture",
     description: "Protocol tooling, messaging, decentralized apps, or Web3 developer ecosystems.",
     patterns: ["web3", "decentralized", "peer-to-peer", "p2p", "protocol", "smart contract", "onchain", "waku", "libp2p"],
-    weight: 15
+    weight: 15,
+    whyTemplate: "Decentralized protocol teams regularly commission developer showcases, technical explainers, and ecosystem onboarding."
   }
 };
 var DEFAULT_SERVICE_CATALOGUE = [
@@ -12344,23 +12994,73 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryId: "software_engineering",
     categoryName: "Software Engineering & Development",
     description: "Production React, Next.js, TypeScript, and full-stack web applications tailored for speed, reliability, and clear UX.",
-    deliverables: ["Responsive React/Next.js frontend", "Full-stack API & database integration", "Authentication, dashboards, and deployment"],
-    idealCustomerProfile: "Startups, SaaS companies, tech companies, and SMEs shipping new digital products or modernizing web platforms.",
-    targetOrgTypes: ["startup", "saas", "tech_company", "sme_business", "ngo_foundation"],
-    relevantIndustries: ["B2B SaaS", "Fintech", "EdTech", "Healthcare Tech", "Digital Agencies", "E-commerce"],
-    decisionMakerRoles: ["CTO", "Head of Engineering", "VP of Engineering", "Product Manager", "Founder", "CEO"],
-    discoveryStrategies: ["Search startups & SaaS firms launching web products or hiring product engineering capacity", "Scan for API/dashboard/portal mentions"],
-    queryTemplates: [
-      '"{industry}" {location} software product platform "contact" OR "about"',
-      "{orgType} in {location} web platform SaaS product team",
-      "{industry} startup {location} engineering product lead email"
+    deliverables: [
+      "Responsive React/Next.js frontend",
+      "Full-stack API & database integration",
+      "Authentication, dashboards, and deployment"
     ],
-    opportunitySignals: [SIGNALS.newProductLaunch, SIGNALS.hiringOrScaling, SIGNALS.legacyOrWeakWeb],
-    exclusionCriteria: ["enterprise staffing agencies", "recruitment job boards", "review directories"],
-    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
-    preferredCategories: ["businesses"],
-    portfolioProofPoints: ["Built Whisper Board & GDGOC Unilorin Resource Hub using Next.js, React, TypeScript, and Tailwind CSS"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+    idealCustomerProfile: "Startups, SaaS companies, SMEs, non-tech businesses, agencies, creators, and NGOs launching or modernizing web platforms.",
+    targetOrgTypes: [
+      "startup",
+      "saas",
+      "tech_company",
+      "sme_business",
+      "agency_consultancy",
+      "individual_founder",
+      "creator_media",
+      "ngo_foundation"
+    ],
+    relevantIndustries: [
+      "B2B SaaS",
+      "Fintech",
+      "EdTech",
+      "Healthcare & Clinics",
+      "E-commerce",
+      "Digital Agencies",
+      "Creator Businesses"
+    ],
+    decisionMakerRoles: [
+      "Founder",
+      "CEO",
+      "CTO",
+      "Head of Engineering",
+      "VP of Engineering",
+      "Product Manager",
+      "Operations Director"
+    ],
+    discoveryStrategies: [
+      "Search startups, SMEs, non-tech firms, agencies, and creators launching digital products or modernizing web platforms",
+      "Detect hiring engineers, new portal launches, or custom integration initiatives"
+    ],
+    queryTemplates: [
+      '"{industry}" {location} launching new web platform OR portal "contact" -outsourcing',
+      '{orgType} {location} custom web application OR client portal "about" "contact"',
+      '{industry} {location} hiring "software engineer" OR "frontend" product team'
+    ],
+    opportunitySignals: [
+      SIGNALS.newProductLaunch,
+      SIGNALS.hiringOrScaling,
+      SIGNALS.legacyOrWeakWeb,
+      SIGNALS.apiIntegrations
+    ],
+    exclusionCriteria: [
+      "software development agency",
+      "staff augmentation",
+      "recruitment job boards",
+      "review directories"
+    ],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website", "public_directory"],
+    preferredCategories: ["businesses", "individuals"],
+    portfolioProofPoints: [
+      "Built Whisper Board & GDGOC Unilorin Resource Hub using Next.js, React, TypeScript, and Tailwind CSS"
+    ],
+    scoringWeights: {
+      orgFit: 20,
+      serviceRelevance: 25,
+      opportunityEvidence: 28,
+      decisionMakerRelevance: 15,
+      contactConfidence: 12
+    }
   },
   {
     id: "eng_saas_mvp",
@@ -12369,21 +13069,53 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryName: "Software Engineering & Development",
     description: "Rapid MVP builds, SaaS product architecture, and custom digital tools from discovery to production launch.",
     deliverables: ["Interactive MVP prototype", "Multi-tenant SaaS workflows", "Payment/API integrations"],
-    idealCustomerProfile: "Founders, innovation hubs, NGOs, and SMEs validating new digital products or internal platforms.",
-    targetOrgTypes: ["startup", "saas", "accelerator_hub", "sme_business", "ngo_foundation"],
-    relevantIndustries: ["Early-stage Startups", "SaaS", "Innovation Hubs", "Social Impact Tech", "B2B Services"],
-    decisionMakerRoles: ["Founder", "CEO", "Product Director", "Product Manager", "CTO", "Operations Director"],
-    discoveryStrategies: ["Target venture studios, accelerators, SaaS startups, and digital-first organizations launching new tools"],
-    queryTemplates: [
-      "{industry} {location} SaaS MVP digital product studio OR startup",
-      "{orgType} {location} launching platform portal beta contact"
+    idealCustomerProfile: "Founders, solo operators, creators, innovation hubs, NGOs, and SMEs validating new digital products or internal platforms.",
+    targetOrgTypes: [
+      "startup",
+      "saas",
+      "individual_founder",
+      "creator_media",
+      "accelerator_hub",
+      "sme_business",
+      "agency_consultancy",
+      "ngo_foundation"
     ],
-    opportunitySignals: [SIGNALS.newProductLaunch, SIGNALS.hiringOrScaling, SIGNALS.apiOrSdkSurface],
-    exclusionCriteria: ["job aggregators", "generic SEO blogs"],
-    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
-    preferredCategories: ["businesses"],
+    relevantIndustries: [
+      "Early-stage Startups",
+      "SaaS",
+      "Creator Platforms",
+      "Innovation Hubs",
+      "Social Impact Tech",
+      "B2B Services"
+    ],
+    decisionMakerRoles: [
+      "Founder",
+      "Solo Founder",
+      "CEO",
+      "Product Director",
+      "Product Manager",
+      "CTO",
+      "Operations Director"
+    ],
+    discoveryStrategies: [
+      "Target founders, creators, venture studios, SMEs, and non-tech organizations launching new digital products or MVPs"
+    ],
+    queryTemplates: [
+      "{industry} {location} launching digital product OR MVP OR portal contact",
+      "{orgType} {location} building SaaS OR membership platform early access"
+    ],
+    opportunitySignals: [SIGNALS.newProductLaunch, SIGNALS.legacyOrWeakWeb, SIGNALS.hiringOrScaling],
+    exclusionCriteria: ["job aggregators", "generic SEO blogs", "staff augmentation"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website", "youtube", "public_directory"],
+    preferredCategories: ["businesses", "individuals", "creators"],
     portfolioProofPoints: ["Delivered end-to-end digital platforms, API workflows, and interactive dashboards"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+    scoringWeights: {
+      orgFit: 20,
+      serviceRelevance: 25,
+      opportunityEvidence: 28,
+      decisionMakerRelevance: 15,
+      contactConfidence: 12
+    }
   },
   {
     id: "eng_dashboards_portals",
@@ -12391,22 +13123,49 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryId: "software_engineering",
     categoryName: "Software Engineering & Development",
     description: "Internal business dashboards, member/community resource portals, and third-party API integrations.",
-    deliverables: ["Admin & analytics dashboards", "Community resource hubs", "REST/Webhook/Google Sheets/CRM integrations"],
-    idealCustomerProfile: "Growing SMEs, NGOs, communities, and SaaS teams needing custom portals, resource directories, or automation.",
-    targetOrgTypes: ["sme_business", "ngo_foundation", "tech_community", "saas", "university_edu"],
-    relevantIndustries: ["Communities", "Education", "Nonprofits", "B2B Operations", "Tech Hubs"],
-    decisionMakerRoles: ["Operations Director", "Programme Director", "Product Manager", "CTO", "Community Lead", "Founder"],
-    discoveryStrategies: ["Target organizations running member portals, resource hubs, fellowship directories, or multi-step operations"],
-    queryTemplates: [
-      "{industry} {location} member portal OR resource hub OR dashboard",
-      "{orgType} {location} fellowship directory programme applications contact"
+    deliverables: [
+      "Admin & analytics dashboards",
+      "Community resource hubs",
+      "REST/Webhook/Google Sheets/CRM integrations"
     ],
-    opportunitySignals: [SIGNALS.legacyOrWeakWeb, SIGNALS.newProductLaunch, SIGNALS.apiOrSdkSurface],
+    idealCustomerProfile: "Growing SMEs, clinics, NGOs, communities, agencies, and SaaS teams needing custom portals, resource directories, or automation.",
+    targetOrgTypes: [
+      "sme_business",
+      "agency_consultancy",
+      "ngo_foundation",
+      "tech_community",
+      "saas",
+      "university_edu",
+      "enterprise_corp"
+    ],
+    relevantIndustries: ["Communities", "Education", "Nonprofits", "Healthcare & Clinics", "B2B Operations", "Tech Hubs"],
+    decisionMakerRoles: [
+      "Operations Director",
+      "Programme Director",
+      "Product Manager",
+      "CTO",
+      "Community Lead",
+      "Founder"
+    ],
+    discoveryStrategies: [
+      "Target organizations running member portals, resource hubs, booking operations, or multi-step workflows"
+    ],
+    queryTemplates: [
+      "{industry} {location} member portal OR resource hub OR client dashboard contact",
+      "{orgType} {location} workflow automation OR CRM integration OR booking portal"
+    ],
+    opportunitySignals: [SIGNALS.legacyOrWeakWeb, SIGNALS.apiIntegrations, SIGNALS.newProductLaunch],
     exclusionCriteria: ["template marketplaces", "wordpress theme lists"],
     preferredAdapters: ["tavily", "duckduckgo", "public_website"],
     preferredCategories: ["businesses"],
     portfolioProofPoints: ["Built GDGOC Unilorin Resource Hub and Google Sheets-backed directory workflows"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+    scoringWeights: {
+      orgFit: 20,
+      serviceRelevance: 25,
+      opportunityEvidence: 28,
+      decisionMakerRelevance: 15,
+      contactConfidence: 12
+    }
   },
   {
     id: "eng_web3_p2p",
@@ -12418,18 +13177,31 @@ var DEFAULT_SERVICE_CATALOGUE = [
     idealCustomerProfile: "Web3 protocols, decentralized infrastructure teams, and ecosystem grant programmes seeking working developer demos.",
     targetOrgTypes: ["web3_protocol", "open_source", "devtools_api", "startup"],
     relevantIndustries: ["Web3 Infrastructure", "Decentralized Messaging", "Blockchain Tooling", "Open Protocols"],
-    decisionMakerRoles: ["Head of Developer Relations", "Ecosystem Lead", "CTO", "Product Manager", "Protocol Lead", "Grants Lead"],
+    decisionMakerRoles: [
+      "Head of Developer Relations",
+      "Ecosystem Lead",
+      "CTO",
+      "Product Manager",
+      "Protocol Lead",
+      "Grants Lead"
+    ],
     discoveryStrategies: ["Search Web3/P2P protocols running developer ecosystems, grants, or SDK showcases"],
     queryTemplates: [
       "web3 decentralized protocol developer ecosystem grants {location}",
       "{industry} peer-to-peer SDK protocol developer docs contact"
     ],
     opportunitySignals: [SIGNALS.web3OrP2P, SIGNALS.apiOrSdkSurface, SIGNALS.developerAdoptionPush],
-    exclusionCriteria: ["token price trackers", "crypto casino / trading spam"],
+    exclusionCriteria: ["token price trackers", "crypto casino", "airdrop spam"],
     preferredAdapters: ["tavily", "duckduckgo", "public_website"],
     preferredCategories: ["businesses"],
     portfolioProofPoints: ["Built decentralized P2P messaging apps and technical showcases using the Waku / Logos stack"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+    scoringWeights: {
+      orgFit: 20,
+      serviceRelevance: 25,
+      opportunityEvidence: 28,
+      decisionMakerRelevance: 15,
+      contactConfidence: 12
+    }
   },
   // Category B: Developer Relations & Advocacy
   {
@@ -12439,21 +13211,37 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryName: "Developer Relations & Advocacy",
     description: "End-to-end DevRel strategy, developer advocacy, ecosystem evangelism, and technical product education.",
     deliverables: ["DevRel programme roadmap", "Technical advocacy campaigns & talks", "Developer feedback loops"],
-    idealCustomerProfile: "API providers, developer-tool startups, cloud infrastructure companies, and Web3 protocols growing developer adoption.",
+    idealCustomerProfile: "API providers, developer-tool startups, cloud infrastructure companies, and Web3 protocols growing external developer adoption.",
     targetOrgTypes: ["devtools_api", "cloud_infra", "web3_protocol", "open_source", "saas", "startup"],
     relevantIndustries: ["Developer Tools", "API Platforms", "Cloud Infrastructure", "AI/ML APIs", "Web3 Protocols"],
-    decisionMakerRoles: ["Head of Developer Relations", "Developer Advocacy Lead", "Developer Experience Lead", "Head of Growth", "VP Marketing", "Product Marketing Director", "CTO"],
+    decisionMakerRoles: [
+      "Head of Developer Relations",
+      "Developer Advocacy Lead",
+      "Developer Experience Lead",
+      "Head of Growth",
+      "VP Marketing",
+      "Product Marketing Director",
+      "CTO"
+    ],
     discoveryStrategies: ["Discover API-first, SDK, cloud, and open-source products scaling external developer adoption"],
     queryTemplates: [
-      '{industry} developer platform API SDK {location} "developers" OR "docs"',
-      "{orgType} {location} developer relations OR developer advocacy team"
+      '{industry} developer platform "API" "SDK" "pricing" OR "docs" -agency {location}',
+      '{orgType} "developer relations" OR "developer advocate" product team {location}'
     ],
     opportunitySignals: [SIGNALS.apiOrSdkSurface, SIGNALS.developerAdoptionPush, SIGNALS.docsAndTutorialsNeeded],
-    exclusionCriteria: ["generic marketing agencies", "non-technical consumer brands"],
+    exclusionCriteria: ["generic marketing agencies", "devrel agency", "developer relations agency", "fractional devrel"],
     preferredAdapters: ["tavily", "duckduckgo", "public_website"],
     preferredCategories: ["businesses"],
-    portfolioProofPoints: ["Active Developer Advocate experienced in community activation, technical workshops, and ecosystem growth"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+    portfolioProofPoints: [
+      "Active Developer Advocate experienced in community activation, technical workshops, and ecosystem growth"
+    ],
+    scoringWeights: {
+      orgFit: 22,
+      serviceRelevance: 28,
+      opportunityEvidence: 25,
+      decisionMakerRelevance: 15,
+      contactConfidence: 10
+    }
   },
   {
     id: "devrel_onboarding_dx",
@@ -12461,22 +13249,38 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryId: "developer_relations",
     categoryName: "Developer Relations & Advocacy",
     description: "Friction audits, quickstart onboarding flows, developer feedback programmes, and product adoption campaigns.",
-    deliverables: ["Developer onboarding & DX audit", "Sample apps & starter templates", "Feedback & adoption metrics playbook"],
+    deliverables: [
+      "Developer onboarding & DX audit",
+      "Sample apps & starter templates",
+      "Feedback & adoption metrics playbook"
+    ],
     idealCustomerProfile: "SaaS businesses targeting developers, API platforms, and infrastructure startups launching new SDKs.",
     targetOrgTypes: ["devtools_api", "cloud_infra", "saas", "open_source", "web3_protocol"],
     relevantIndustries: ["API Infrastructure", "DevTools", "Fintech APIs", "Data & AI Platforms", "Cloud Services"],
-    decisionMakerRoles: ["Developer Experience Lead", "Head of Developer Relations", "Product Marketing Director", "Head of Product", "CTO"],
+    decisionMakerRoles: [
+      "Developer Experience Lead",
+      "Head of Developer Relations",
+      "Product Marketing Director",
+      "Head of Product",
+      "CTO"
+    ],
     discoveryStrategies: ["Identify developer platforms launching v2 APIs, SDKs, sandboxes, or self-serve onboarding"],
     queryTemplates: [
-      "{industry} API SDK quickstart sandbox {location} developers",
-      "{orgType} developer experience onboarding {location} contact"
+      '{industry} "API" "SDK" "quickstart" "pricing" -agency {location}',
+      '{orgType} developer platform "developers" "sandbox" "contact" {location}'
     ],
     opportunitySignals: [SIGNALS.apiOrSdkSurface, SIGNALS.newProductLaunch, SIGNALS.developerAdoptionPush],
-    exclusionCriteria: ["job boards", "news aggregators"],
+    exclusionCriteria: ["job boards", "news aggregators", "devrel agency"],
     preferredAdapters: ["tavily", "duckduckgo", "public_website"],
     preferredCategories: ["businesses"],
     portfolioProofPoints: ["Combines engineering implementation with DevRel onboarding clarity"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+    scoringWeights: {
+      orgFit: 22,
+      serviceRelevance: 28,
+      opportunityEvidence: 25,
+      decisionMakerRelevance: 15,
+      contactConfidence: 10
+    }
   },
   // Category C: Technical Documentation & Content
   {
@@ -12485,22 +13289,46 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryId: "technical_content",
     categoryName: "Technical Documentation & Content",
     description: "Clear API references, architecture docs, SDK integration guides, and developer onboarding documentation.",
-    deliverables: ["API & SDK documentation suites", "Developer onboarding & quickstart guides", "Sample code & reference walkthroughs"],
+    deliverables: [
+      "API & SDK documentation suites",
+      "Developer onboarding & quickstart guides",
+      "Sample code & reference walkthroughs"
+    ],
     idealCustomerProfile: "API companies, open-source projects, SaaS platforms, and infrastructure startups with complex technical products.",
     targetOrgTypes: ["devtools_api", "open_source", "cloud_infra", "saas", "web3_protocol"],
     relevantIndustries: ["Developer Tools", "Fintech APIs", "Cloud & DevOps", "Open Source Software", "B2B SaaS"],
-    decisionMakerRoles: ["Head of Content", "Technical Content Manager", "Developer Relations Lead", "Developer Experience Lead", "CTO", "Marketing Director"],
-    discoveryStrategies: ["Find companies maintaining public developer docs, API references, or open-source wikis"],
+    decisionMakerRoles: [
+      "Head of Content",
+      "Technical Content Manager",
+      "Developer Relations Lead",
+      "Developer Experience Lead",
+      "CTO",
+      "Marketing Director"
+    ],
+    discoveryStrategies: ["Find software companies maintaining public developer docs, API references, or SDK portals"],
     queryTemplates: [
-      '{industry} "documentation" "API" developer guides {location}',
-      "{orgType} technical documentation API reference {location}"
+      '{industry} "API reference" OR "developer portal" SaaS platform -agency {location}',
+      '{orgType} "SDK" "documentation" "pricing" OR "developers" {location}'
     ],
     opportunitySignals: [SIGNALS.apiOrSdkSurface, SIGNALS.docsAndTutorialsNeeded, SIGNALS.newProductLaunch],
-    exclusionCriteria: ["generic copywriting agencies", "content farms"],
+    exclusionCriteria: [
+      "generic copywriting agencies",
+      "content farms",
+      "documentation agency",
+      "technical writing agency"
+    ],
     preferredAdapters: ["tavily", "duckduckgo", "public_website"],
     preferredCategories: ["businesses"],
-    portfolioProofPoints: ["Published clear technical explainers on decentralized messaging, React Router workflows, and developer setups"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+    portfolioProofPoints: [
+      "Published clear technical explainers on decentralized messaging, React Router workflows, and developer setups"
+    ],
+    scoringWeights: {
+      orgFit: 20,
+      serviceRelevance: 28,
+      opportunityEvidence: 27,
+      decisionMakerRelevance: 13,
+      contactConfidence: 12
+    }
   },
   {
     id: "content_tutorials_video",
@@ -12508,22 +13336,42 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryId: "technical_content",
     categoryName: "Technical Documentation & Content",
     description: "Hands-on developer tutorials, engineering blog articles, product walkthroughs, and technical video content.",
-    deliverables: ["Step-by-step developer tutorials", "Engineering blog posts & case studies", "Technical video demos & walkthroughs"],
+    deliverables: [
+      "Step-by-step developer tutorials",
+      "Engineering blog posts & case studies",
+      "Technical video demos & walkthroughs"
+    ],
     idealCustomerProfile: "Developer-tool companies, SaaS teams, open-source ecosystems, and technical YouTube/media initiatives.",
     targetOrgTypes: ["devtools_api", "saas", "open_source", "web3_protocol", "creator_media"],
     relevantIndustries: ["Developer Tools", "AI Platforms", "Web3", "Cloud SaaS", "Developer Education"],
-    decisionMakerRoles: ["Head of Content", "Technical Content Manager", "Developer Relations Lead", "Developer Education Lead", "Product Marketing Director"],
-    discoveryStrategies: ["Locate developer tools and SaaS blogs publishing technical tutorials, release walkthroughs, or YouTube developer channels"],
+    decisionMakerRoles: [
+      "Head of Content",
+      "Technical Content Manager",
+      "Developer Relations Lead",
+      "Developer Education Lead",
+      "Product Marketing Director"
+    ],
+    discoveryStrategies: [
+      "Locate developer tools, SaaS products, and technical creator platforms publishing tutorials, changelogs, or product demos"
+    ],
     queryTemplates: [
-      "{industry} developer blog tutorials walkthroughs {location}",
-      "{orgType} technical writing developer content {location}"
+      '{industry} developer platform "changelog" OR "quickstart" OR "SDK" -agency {location}',
+      '{orgType} developer tools "docs" "tutorials" "pricing" {location}'
     ],
     opportunitySignals: [SIGNALS.docsAndTutorialsNeeded, SIGNALS.apiOrSdkSurface, SIGNALS.developerAdoptionPush],
-    exclusionCriteria: ["SEO link farms", "scraped tutorial sites"],
+    exclusionCriteria: ["SEO link farms", "scraped tutorial sites", "content marketing agency"],
     preferredAdapters: ["tavily", "duckduckgo", "youtube", "public_website"],
     preferredCategories: ["businesses", "creators"],
-    portfolioProofPoints: ["Authored developer-facing tutorials covering Logos/Waku messaging and modern frontend integrations"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+    portfolioProofPoints: [
+      "Authored developer-facing tutorials covering Logos/Waku messaging and modern frontend integrations"
+    ],
+    scoringWeights: {
+      orgFit: 20,
+      serviceRelevance: 28,
+      opportunityEvidence: 27,
+      decisionMakerRelevance: 13,
+      contactConfidence: 12
+    }
   },
   // Category D: Developer Education, Training & Speaking
   {
@@ -12532,22 +13380,57 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryId: "developer_education",
     categoryName: "Developer Education, Training & Speaking",
     description: "Hands-on technical workshops, practical developer training programmes, mentorship cohorts, and university tech sessions.",
-    deliverables: ["Live technical workshop curriculum", "Hands-on coding labs & starter repos", "Developer cohort mentorship & training"],
-    idealCustomerProfile: "Universities, training organizations, NGOs, educational foundations, tech hubs, and corporate L&D teams.",
-    targetOrgTypes: ["university_edu", "ngo_foundation", "accelerator_hub", "tech_community", "tech_company"],
-    relevantIndustries: ["Higher Education", "Developer Bootcamps", "NGO Digital Skills", "Tech Hubs", "Corporate Training"],
-    decisionMakerRoles: ["Programme Director", "Training Manager", "Learning and Development Lead", "University Department Head", "Community Lead", "Partnership Manager"],
-    discoveryStrategies: ["Discover universities, fellowships, digital skills foundations, coding bootcamps, and innovation hubs"],
-    queryTemplates: [
-      "{industry} developer training OR coding bootcamp OR workshop {location}",
-      "university computer science OR tech hub fellowship training {location} contact"
+    deliverables: [
+      "Live technical workshop curriculum",
+      "Hands-on coding labs & starter repos",
+      "Developer cohort mentorship & training"
     ],
-    opportunitySignals: [SIGNALS.workshopOrSpeakerCall, SIGNALS.hackathonOrCampus, SIGNALS.docsAndTutorialsNeeded],
-    exclusionCriteria: ["course aggregator marketplaces", "unverified affiliate blogs"],
+    idealCustomerProfile: "Universities, coding bootcamps, NGOs, educational foundations, tech hubs, communities, and corporate L&D teams.",
+    targetOrgTypes: [
+      "university_edu",
+      "ngo_foundation",
+      "accelerator_hub",
+      "tech_community",
+      "enterprise_corp",
+      "tech_company",
+      "public_sector"
+    ],
+    relevantIndustries: [
+      "Higher Education",
+      "Developer Bootcamps",
+      "NGO Digital Skills",
+      "Tech Hubs",
+      "Corporate L&D"
+    ],
+    decisionMakerRoles: [
+      "Programme Director",
+      "Training Manager",
+      "Learning and Development Lead",
+      "University Department Head",
+      "Community Lead",
+      "Partnership Manager"
+    ],
+    discoveryStrategies: [
+      "Discover universities, fellowships, digital skills foundations, coding bootcamps, corporate L&D teams, and innovation hubs"
+    ],
+    queryTemplates: [
+      "{industry} developer training OR coding bootcamp OR technical workshop {location}",
+      "university OR foundation OR tech hub fellowship training cohort {location} contact"
+    ],
+    opportunitySignals: [SIGNALS.workshopOrSpeakerCall, SIGNALS.hackathonOrCampus, SIGNALS.communityGrowthPush],
+    exclusionCriteria: ["course aggregator marketplaces", "unverified affiliate blogs", "udemy coupon"],
     preferredAdapters: ["tavily", "duckduckgo", "public_website", "public_directory"],
     preferredCategories: ["businesses", "individuals"],
-    portfolioProofPoints: ["Led hands-on university & community training sessions, GDGOC mentorship, and workshop curricula"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+    portfolioProofPoints: [
+      "Led hands-on university & community training sessions, GDGOC mentorship, and workshop curricula"
+    ],
+    scoringWeights: {
+      orgFit: 22,
+      serviceRelevance: 23,
+      opportunityEvidence: 28,
+      decisionMakerRelevance: 15,
+      contactConfidence: 12
+    }
   },
   {
     id: "edu_speaking_keynotes",
@@ -12555,11 +13438,33 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryId: "developer_education",
     categoryName: "Developer Education, Training & Speaking",
     description: "Conference talks, keynotes, technical presentations, and live product/architecture sessions for developer audiences.",
-    deliverables: ["Conference keynote or technical talk", "Live coding demo & slide deck", "Post-event community engagement"],
-    idealCustomerProfile: "Tech conferences, developer summits, event organizers, universities, and ecosystem roadshows.",
-    targetOrgTypes: ["conference_event", "tech_community", "university_edu", "web3_protocol", "devtools_api"],
-    relevantIndustries: ["Tech Conferences", "Developer Summits", "Web3 Ecosystems", "Software Engineering Events"],
-    decisionMakerRoles: ["Conference Organizer", "Event Director", "Programme Director", "Community Lead", "Partnership Manager"],
+    deliverables: [
+      "Conference keynote or technical talk",
+      "Live coding demo & slide deck",
+      "Post-event community engagement"
+    ],
+    idealCustomerProfile: "Tech conferences, developer summits, event organizers, universities, communities, and ecosystem roadshows.",
+    targetOrgTypes: [
+      "conference_event",
+      "tech_community",
+      "university_edu",
+      "web3_protocol",
+      "devtools_api",
+      "accelerator_hub"
+    ],
+    relevantIndustries: [
+      "Tech Conferences",
+      "Developer Summits",
+      "Web3 Ecosystems",
+      "Software Engineering Events"
+    ],
+    decisionMakerRoles: [
+      "Conference Organizer",
+      "Event Director",
+      "Programme Director",
+      "Community Lead",
+      "Partnership Manager"
+    ],
     discoveryStrategies: ["Find tech conferences, regional developer summits, CFPs, and community speaker series"],
     queryTemplates: [
       'tech conference OR developer summit {location} "speakers" OR "call for speakers" contact',
@@ -12567,10 +13472,18 @@ var DEFAULT_SERVICE_CATALOGUE = [
     ],
     opportunitySignals: [SIGNALS.workshopOrSpeakerCall, SIGNALS.hackathonOrCampus, SIGNALS.developerAdoptionPush],
     exclusionCriteria: ["ticket reseller spam", "past dead event archives without contact"],
-    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website", "public_directory"],
     preferredCategories: ["businesses", "individuals"],
-    portfolioProofPoints: ["Experienced conference speaker and community organizer (including DevFest Ilorin & university developer summits)"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+    portfolioProofPoints: [
+      "Experienced conference speaker and community organizer (including DevFest Ilorin & university developer summits)"
+    ],
+    scoringWeights: {
+      orgFit: 22,
+      serviceRelevance: 23,
+      opportunityEvidence: 28,
+      decisionMakerRelevance: 15,
+      contactConfidence: 12
+    }
   },
   // Category E: Community Building & Management
   {
@@ -12579,22 +13492,53 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryId: "community_building",
     categoryName: "Community Building & Management",
     description: "Community strategy, daily operations, member retention, ambassador programmes, and regional chapter activation.",
-    deliverables: ["Community growth & retention playbook", "Ambassador/advocate programme design", "Community events & feedback cadence"],
-    idealCustomerProfile: "Developer-tool startups, Web3 protocols, open-source foundations, and tech ecosystems building active user communities.",
-    targetOrgTypes: ["tech_community", "devtools_api", "web3_protocol", "open_source", "accelerator_hub"],
-    relevantIndustries: ["Developer Ecosystems", "Web3 Communities", "Open Source", "Tech Hubs", "Developer Tools"],
-    decisionMakerRoles: ["Head of Community", "Community Lead", "Community Manager", "Developer Ecosystem Manager", "Head of Developer Relations", "Partnerships Lead"],
-    discoveryStrategies: ["Identify ecosystems running ambassador cohorts, regional chapters, or developer guilds"],
-    queryTemplates: [
-      "{industry} developer community ambassador programme {location}",
-      "{orgType} community manager OR ecosystem lead {location} contact"
+    deliverables: [
+      "Community growth & retention playbook",
+      "Ambassador/advocate programme design",
+      "Community events & feedback cadence"
     ],
-    opportunitySignals: [SIGNALS.developerAdoptionPush, SIGNALS.hackathonOrCampus, SIGNALS.workshopOrSpeakerCall],
-    exclusionCriteria: ["reddit/quora threads", "social media aggregators"],
-    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
-    preferredCategories: ["businesses"],
+    idealCustomerProfile: "Developer-tool startups, SaaS/creator platforms, Web3 protocols, open-source foundations, and membership networks scaling communities.",
+    targetOrgTypes: [
+      "tech_community",
+      "devtools_api",
+      "web3_protocol",
+      "open_source",
+      "accelerator_hub",
+      "saas",
+      "creator_media"
+    ],
+    relevantIndustries: [
+      "Developer Ecosystems",
+      "Web3 Communities",
+      "Open Source",
+      "Tech Hubs",
+      "Creator Memberships"
+    ],
+    decisionMakerRoles: [
+      "Head of Community",
+      "Community Lead",
+      "Community Manager",
+      "Developer Ecosystem Manager",
+      "Head of Developer Relations",
+      "Partnerships Lead"
+    ],
+    discoveryStrategies: ["Identify ecosystems running ambassador cohorts, regional chapters, or membership hubs"],
+    queryTemplates: [
+      "{industry} community ambassador programme OR chapter launch {location} -agency",
+      '{orgType} "community manager" OR "ecosystem lead" {location} contact'
+    ],
+    opportunitySignals: [SIGNALS.communityGrowthPush, SIGNALS.developerAdoptionPush, SIGNALS.hackathonOrCampus],
+    exclusionCriteria: ["reddit/quora threads", "social media aggregators", "community management agency"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website", "youtube"],
+    preferredCategories: ["businesses", "creators"],
     portfolioProofPoints: ["Built and scaled local developer communities including GDGOC Unilorin & DevFest Ilorin"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+    scoringWeights: {
+      orgFit: 22,
+      serviceRelevance: 23,
+      opportunityEvidence: 28,
+      decisionMakerRelevance: 15,
+      contactConfidence: 12
+    }
   },
   {
     id: "comm_university_campus",
@@ -12602,22 +13546,42 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryId: "community_building",
     categoryName: "Community Building & Management",
     description: "Campus ambassador activation, student developer chapters, educational partnerships, and custom community resource hubs.",
-    deliverables: ["Campus programme structure & partnerships", "Community resource platform", "Student mentorship & workshop series"],
+    deliverables: [
+      "Campus programme structure & partnerships",
+      "Community resource platform",
+      "Student mentorship & workshop series"
+    ],
     idealCustomerProfile: "Technology companies running campus outreach, educational foundations, student hubs, and developer ecosystems.",
     targetOrgTypes: ["university_edu", "tech_community", "ngo_foundation", "devtools_api", "web3_protocol"],
     relevantIndustries: ["Campus Tech Ecosystems", "Developer Education", "NGO Tech Programmes", "Developer Platforms"],
-    decisionMakerRoles: ["Programme Manager", "Community Lead", "University Department Head", "Developer Ecosystem Manager", "Partnerships Lead"],
-    discoveryStrategies: ["Search campus developer programmes, regional tech hubs, and student-focused ecosystem initiatives"],
+    decisionMakerRoles: [
+      "Programme Manager",
+      "Community Lead",
+      "University Department Head",
+      "Developer Ecosystem Manager",
+      "Partnerships Lead"
+    ],
+    discoveryStrategies: [
+      "Search campus developer programmes, regional tech hubs, and student-focused ecosystem initiatives"
+    ],
     queryTemplates: [
       "campus ambassador OR university developer programme {location}",
       "tech hub OR foundation youth developer programme {location} contact"
     ],
-    opportunitySignals: [SIGNALS.hackathonOrCampus, SIGNALS.workshopOrSpeakerCall, SIGNALS.developerAdoptionPush],
-    exclusionCriteria: ["generic scholarship spam sites"],
+    opportunitySignals: [SIGNALS.hackathonOrCampus, SIGNALS.communityGrowthPush, SIGNALS.workshopOrSpeakerCall],
+    exclusionCriteria: ["generic scholarship spam sites", "community management agency"],
     preferredAdapters: ["tavily", "duckduckgo", "public_website"],
     preferredCategories: ["businesses"],
-    portfolioProofPoints: ["Led GDGOC Unilorin community initiatives and engineered the GDGOC Unilorin Resource Hub"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 28, orgCredibility: 12, decisionMaker: 15, contactability: 15 }
+    portfolioProofPoints: [
+      "Led GDGOC Unilorin community initiatives and engineered the GDGOC Unilorin Resource Hub"
+    ],
+    scoringWeights: {
+      orgFit: 22,
+      serviceRelevance: 23,
+      opportunityEvidence: 28,
+      decisionMakerRelevance: 15,
+      contactConfidence: 12
+    }
   },
   // Category F: Events, Hackathons & Ecosystem Programmes
   {
@@ -12626,22 +13590,50 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryId: "events_hackathons",
     categoryName: "Events, Hackathons & Ecosystem Programmes",
     description: "Hackathon planning & execution, developer meetups, technical programming, ecosystem campaigns, and event partnerships.",
-    deliverables: ["Hackathon track & challenge design", "Technical mentoring & judging ops", "Developer event programming & partner coordination"],
-    idealCustomerProfile: "Web3 ecosystems, developer-tool companies, accelerators, tech hubs, and conference organizers.",
-    targetOrgTypes: ["conference_event", "web3_protocol", "accelerator_hub", "devtools_api", "tech_community", "university_edu"],
+    deliverables: [
+      "Hackathon track & challenge design",
+      "Technical mentoring & judging ops",
+      "Developer event programming & partner coordination"
+    ],
+    idealCustomerProfile: "Web3 ecosystems, developer-tool companies, accelerators, VCs, public-sector innovation programmes, and conference organizers.",
+    targetOrgTypes: [
+      "conference_event",
+      "web3_protocol",
+      "accelerator_hub",
+      "vc_investor",
+      "devtools_api",
+      "tech_community",
+      "university_edu",
+      "public_sector"
+    ],
     relevantIndustries: ["Hackathons & Buildathons", "Tech Events", "Web3 Ecosystems", "Startup Accelerators"],
-    decisionMakerRoles: ["Event Director", "Head of Events", "Hackathon Lead", "Ecosystem Lead", "Partnerships Manager", "Developer Marketing Lead"],
-    discoveryStrategies: ["Find hackathon organizers, ecosystem grant teams, accelerators, and annual developer summits"],
+    decisionMakerRoles: [
+      "Event Director",
+      "Head of Events",
+      "Hackathon Lead",
+      "Ecosystem Lead",
+      "Partnerships Manager",
+      "Developer Marketing Lead"
+    ],
+    discoveryStrategies: [
+      "Find hackathon organizers, ecosystem grant teams, accelerators, VCs, and annual developer summits"
+    ],
     queryTemplates: [
       "hackathon OR buildathon {location} {industry} organizer sponsor contact",
-      "developer ecosystem event OR tech summit {location} partnerships contact"
+      "developer ecosystem event OR demo day OR tech summit {location} partnerships contact"
     ],
     opportunitySignals: [SIGNALS.hackathonOrCampus, SIGNALS.workshopOrSpeakerCall, SIGNALS.developerAdoptionPush],
-    exclusionCriteria: ["expired event ticket sites", "generic listings without organizers"],
+    exclusionCriteria: ["expired event ticket sites", "ticket reseller", "event management agency"],
     preferredAdapters: ["tavily", "duckduckgo", "public_website"],
     preferredCategories: ["businesses"],
     portfolioProofPoints: ["Organized and supported developer events & DevFest Ilorin community programming"],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 30, orgCredibility: 10, decisionMaker: 15, contactability: 15 }
+    scoringWeights: {
+      orgFit: 20,
+      serviceRelevance: 22,
+      opportunityEvidence: 33,
+      decisionMakerRelevance: 13,
+      contactConfidence: 12
+    }
   },
   // Category G: Technical Consulting & Advisory
   {
@@ -12650,22 +13642,56 @@ var DEFAULT_SERVICE_CATALOGUE = [
     categoryId: "technical_consulting",
     categoryName: "Technical Consulting & Advisory",
     description: "Product planning, technical architecture reviews, developer experience & onboarding audits, documentation audits, and community strategy consulting.",
-    deliverables: ["DX & developer onboarding audit", "Technical documentation & adoption review", "Product architecture & ecosystem action plan"],
-    idealCustomerProfile: "Startups, SaaS teams, API companies, NGOs, and Web3 protocols seeking senior guidance before scaling engineering or ecosystem spend.",
-    targetOrgTypes: ["startup", "saas", "devtools_api", "web3_protocol", "ngo_foundation", "sme_business"],
-    relevantIndustries: ["B2B SaaS", "Developer Tools", "Web3", "Tech Startups", "Digital Nonprofits"],
-    decisionMakerRoles: ["CTO", "VP Engineering", "Head of Product", "Head of Developer Relations", "Founder", "Operations Director"],
-    discoveryStrategies: ["Identify growing technical organizations scaling new APIs, multi-team apps, or ecosystem launches"],
-    queryTemplates: [
-      "{industry} {location} engineering product team scaling platform contact",
-      "{orgType} {location} API platform developer documentation advisory"
+    deliverables: [
+      "DX & developer onboarding audit",
+      "Technical documentation & adoption review",
+      "Product architecture & ecosystem action plan"
     ],
-    opportunitySignals: [SIGNALS.apiOrSdkSurface, SIGNALS.newProductLaunch, SIGNALS.developerAdoptionPush, SIGNALS.hiringOrScaling],
-    exclusionCriteria: ["staffing agencies", "directories"],
-    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
+    idealCustomerProfile: "Startups, SaaS teams, SMEs, agencies, solo founders, API companies, NGOs, and Web3 protocols seeking senior guidance before scaling.",
+    targetOrgTypes: [
+      "startup",
+      "saas",
+      "devtools_api",
+      "web3_protocol",
+      "sme_business",
+      "agency_consultancy",
+      "individual_founder",
+      "ngo_foundation",
+      "enterprise_corp"
+    ],
+    relevantIndustries: ["B2B SaaS", "Developer Tools", "Web3", "Tech Startups", "Digital Nonprofits", "SME Digital"],
+    decisionMakerRoles: [
+      "CTO",
+      "VP Engineering",
+      "Head of Product",
+      "Head of Developer Relations",
+      "Founder",
+      "Operations Director"
+    ],
+    discoveryStrategies: [
+      "Identify growing organizations or founders navigating platform migrations, DX friction, or multi-team scaling"
+    ],
+    queryTemplates: [
+      "{industry} {location} scaling platform migration OR architecture roadmap contact",
+      "{orgType} {location} product launch OR onboarding audit OR fractional CTO"
+    ],
+    opportunitySignals: [
+      SIGNALS.advisoryAndMigrationNeed,
+      SIGNALS.newProductLaunch,
+      SIGNALS.apiOrSdkSurface,
+      SIGNALS.hiringOrScaling
+    ],
+    exclusionCriteria: ["staffing agencies", "directories", "recruitment agency"],
+    preferredAdapters: ["tavily", "duckduckgo", "public_website", "public_directory"],
     preferredCategories: ["businesses", "individuals"],
     portfolioProofPoints: ["Bridges full-stack engineering execution with DevRel, technical documentation, and ecosystem growth"],
-    scoringWeights: { serviceFit: 28, opportunitySignal: 27, orgCredibility: 15, decisionMaker: 15, contactability: 15 }
+    scoringWeights: {
+      orgFit: 20,
+      serviceRelevance: 25,
+      opportunityEvidence: 25,
+      decisionMakerRelevance: 18,
+      contactConfidence: 12
+    }
   }
 ];
 var createCustomServiceSchema = z11.object({
@@ -12688,7 +13714,7 @@ var createCustomServiceSchema = z11.object({
     (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 12) : v.split(/[,\n;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12)
   ),
   opportunitySignals: z11.union([z11.array(z11.string().trim().min(1).max(120)), z11.string().trim()]).optional().default([]).transform(
-    (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 12) : v.split(/[,\n;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12)
+    (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 12) : v.split(/[;\n|]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12)
   ),
   exclusionCriteria: z11.union([z11.array(z11.string().trim().min(1).max(120)), z11.string().trim()]).optional().default([]).transform(
     (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 12) : v.split(/[,\n;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 12)
@@ -12697,6 +13723,231 @@ var createCustomServiceSchema = z11.object({
     (v) => Array.isArray(v) ? v.filter(Boolean).slice(0, 8) : v.split(/[\n;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 8)
   )
 });
+var CUSTOM_STOP_WORDS = /* @__PURE__ */ new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "that",
+  "this",
+  "your",
+  "our",
+  "their",
+  "help",
+  "helping",
+  "service",
+  "services",
+  "custom",
+  "build",
+  "building",
+  "create",
+  "creating",
+  "setup",
+  "using",
+  "into",
+  "more",
+  "better",
+  "who",
+  "need",
+  "want",
+  "also",
+  "have",
+  "are",
+  "can",
+  "will"
+]);
+function extractCustomContentTokens(text) {
+  return Array.from(
+    new Set(
+      text.toLowerCase().replace(/[^a-z0-9\s-]/g, " ").split(/\s+/).map((w) => w.trim()).filter((w) => w.length >= 3 && !CUSTOM_STOP_WORDS.has(w))
+    )
+  );
+}
+function deriveCustomServiceBlueprint(input) {
+  const combinedText = [
+    input.name,
+    input.description,
+    input.idealCustomerProfile || "",
+    ...input.deliverables || []
+  ].join(" ").toLowerCase();
+  let targetOrgTypes = (input.targetOrgTypes || []).filter(Boolean);
+  if (targetOrgTypes.length === 0) {
+    const inferred = /* @__PURE__ */ new Set();
+    for (const opt of ORGANIZATION_TYPE_OPTIONS) {
+      if (opt.keywords.some((kw) => textMatchesOrgKeyword(combinedText, kw))) {
+        inferred.add(opt.id);
+      }
+    }
+    if (/\b(youtuber|youtube|creator|influencer|podcast|newsletter|streamer|artist)\b/.test(combinedText)) {
+      inferred.add("creator_media");
+      inferred.add("individual_founder");
+    }
+    if (/\b(founder|solo|freelancer|consultant|coach|speaker|author|personal brand)\b/.test(combinedText)) {
+      inferred.add("individual_founder");
+    }
+    if (/\b(shopify|ecommerce|store|clinic|restaurant|local business|real estate|smb|sme)\b/.test(combinedText)) {
+      inferred.add("sme_business");
+    }
+    if (/\b(agency|studio|consultancy)\b/.test(combinedText)) {
+      inferred.add("agency_consultancy");
+    }
+    if (/\b(saas|software|app|platform|web app)\b/.test(combinedText)) {
+      inferred.add("saas");
+      inferred.add("startup");
+    }
+    if (/\b(ngo|nonprofit|non-profit|foundation|charity)\b/.test(combinedText)) {
+      inferred.add("ngo_foundation");
+    }
+    if (/\b(university|school|student|bootcamp|course|training)\b/.test(combinedText)) {
+      inferred.add("university_edu");
+    }
+    if (/\b(event|conference|hackathon|summit|meetup)\b/.test(combinedText)) {
+      inferred.add("conference_event");
+    }
+    if (/\b(government|public sector|civic|municipal)\b/.test(combinedText)) {
+      inferred.add("public_sector");
+    }
+    targetOrgTypes = inferred.size > 0 ? Array.from(inferred).slice(0, 6) : ["startup", "sme_business", "individual_founder"];
+  }
+  const preferredCategoriesSet = /* @__PURE__ */ new Set(["businesses"]);
+  if (targetOrgTypes.includes("creator_media")) preferredCategoriesSet.add("creators");
+  if (targetOrgTypes.includes("individual_founder")) preferredCategoriesSet.add("individuals");
+  const preferredCategories = Array.from(preferredCategoriesSet);
+  const preferredAdapters = [
+    "tavily",
+    "duckduckgo",
+    "public_website",
+    ...preferredCategories.includes("creators") ? ["youtube"] : [],
+    ...preferredCategories.includes("individuals") ? ["public_directory"] : []
+  ];
+  const coreTokens = extractCustomContentTokens(`${input.name} ${input.description}`);
+  const relevantIndustries = input.relevantIndustries && input.relevantIndustries.length > 0 ? input.relevantIndustries : Array.from(
+    /* @__PURE__ */ new Set([
+      ...targetOrgTypes.slice(0, 3).map(resolveOrgTypeLabel),
+      ...coreTokens.slice(0, 4).map((t) => t.charAt(0).toUpperCase() + t.slice(1))
+    ])
+  ).slice(0, 6);
+  let decisionMakerRoles = (input.decisionMakerRoles || []).filter(Boolean);
+  if (decisionMakerRoles.length === 0) {
+    const roles = /* @__PURE__ */ new Set();
+    if (targetOrgTypes.includes("creator_media")) {
+      roles.add("Creator");
+      roles.add("Channel Owner");
+      roles.add("Producer");
+    }
+    if (targetOrgTypes.includes("individual_founder")) {
+      roles.add("Founder");
+      roles.add("Owner");
+      roles.add("Consultant");
+    }
+    if (targetOrgTypes.includes("sme_business") || targetOrgTypes.includes("agency_consultancy")) {
+      roles.add("Founder");
+      roles.add("Managing Director");
+      roles.add("Operations Director");
+    }
+    if (targetOrgTypes.includes("saas") || targetOrgTypes.includes("startup") || targetOrgTypes.includes("tech_company")) {
+      roles.add("Founder");
+      roles.add("CTO");
+      roles.add("Head of Product");
+      roles.add("Marketing Director");
+    }
+    if (targetOrgTypes.includes("ngo_foundation") || targetOrgTypes.includes("university_edu")) {
+      roles.add("Programme Director");
+      roles.add("Executive Director");
+    }
+    if (targetOrgTypes.includes("conference_event")) {
+      roles.add("Event Director");
+      roles.add("Conference Organizer");
+    }
+    if (roles.size === 0) {
+      roles.add("Founder");
+      roles.add("Director");
+      roles.add("Owner");
+    }
+    decisionMakerRoles = Array.from(roles).slice(0, 7);
+  }
+  let opportunitySignals = [];
+  if (input.opportunitySignals && input.opportunitySignals.length > 0) {
+    opportunitySignals = input.opportunitySignals.filter(Boolean).map((sig, idx) => ({
+      id: `custom_sig_${idx}`,
+      label: sig,
+      description: `Custom opportunity signal: ${sig}`,
+      patterns: extractCustomContentTokens(sig),
+      weight: 16,
+      whyTemplate: `Presence of "${sig}" directly indicates an active need aligned with ${input.name}.`
+    }));
+  } else {
+    const descClauses = [input.name, ...input.description.split(/[.;,\n]+/)].map((s) => s.trim()).filter((s) => s.length >= 6);
+    const seenSig = /* @__PURE__ */ new Set();
+    for (let idx = 0; idx < descClauses.length && opportunitySignals.length < 3; idx += 1) {
+      const clause = descClauses[idx];
+      const pats = extractCustomContentTokens(clause).slice(0, 6);
+      if (pats.length === 0) continue;
+      const label = clause.charAt(0).toUpperCase() + clause.slice(1).slice(0, 88);
+      if (seenSig.has(label.toLowerCase())) continue;
+      seenSig.add(label.toLowerCase());
+      opportunitySignals.push({
+        id: `custom_derived_sig_${idx}`,
+        label,
+        description: `Evidence matching ${input.name}: ${clause}`,
+        patterns: pats,
+        weight: 16,
+        whyTemplate: `Published activity referencing ${pats.slice(0, 3).join(", ")} shows plausible buyer demand for ${input.name}.`
+      });
+    }
+    if (opportunitySignals.length === 0) {
+      opportunitySignals.push({
+        id: "custom_derived_sig_fallback",
+        label: `Active initiative aligned with ${input.name}`,
+        description: input.description,
+        patterns: coreTokens.slice(0, 6),
+        weight: 16,
+        whyTemplate: `Published pages align directly with the target need of ${input.name}.`
+      });
+    }
+    opportunitySignals.push({
+      id: "custom_growth_intent",
+      label: "Active launch, partnership, or business growth intent",
+      description: "Mentions of launch, partnerships, sponsor inquiries, expansion, or hiring.",
+      patterns: ["launch", "sponsor", "partnership", "growing", "new", "hiring", "booking", "collaborat"],
+      weight: 13,
+      whyTemplate: `Active launch or partnership initiatives indicate budget and readiness to engage for ${input.name}.`
+    });
+  }
+  const corePhrase = coreTokens.slice(0, 3).join(" ");
+  const derivedExclusions = [
+    ...input.exclusionCriteria || [],
+    ...corePhrase ? [`${corePhrase} agency`, `${corePhrase} services`] : [],
+    "job board",
+    "directory listing"
+  ];
+  const exclusionCriteria = Array.from(new Set(derivedExclusions.map((e) => e.trim()).filter(Boolean))).slice(0, 8);
+  const queryFocus = coreTokens.slice(0, 4).join(" ");
+  const queryTemplates = input.queryTemplates && input.queryTemplates.length > 0 ? input.queryTemplates : [
+    `{orgType} ${queryFocus} {location} contact OR email -agency`.replace(/\s+/g, " ").trim(),
+    `{industry} ${coreTokens.slice(0, 3).join(" ")} {location} about OR sponsor OR partnerships`.replace(/\s+/g, " ").trim()
+  ];
+  const idealCustomerProfile = input.idealCustomerProfile?.trim() || `${targetOrgTypes.slice(0, 3).map(resolveOrgTypeLabel).join(", ")} seeking ${input.name}: ${input.description}`.slice(0, 580);
+  return {
+    idealCustomerProfile,
+    targetOrgTypes,
+    relevantIndustries,
+    decisionMakerRoles,
+    opportunitySignals,
+    exclusionCriteria,
+    queryTemplates,
+    preferredCategories,
+    preferredAdapters,
+    scoringWeights: {
+      orgFit: 22,
+      serviceRelevance: 26,
+      opportunityEvidence: 27,
+      decisionMakerRelevance: 13,
+      contactConfidence: 12
+    }
+  };
+}
 function buildCatalogResponse(customServices = []) {
   const categories = [
     ...SERVICE_CATEGORIES,
@@ -12704,9 +13955,9 @@ function buildCatalogResponse(customServices = []) {
       id: "custom_services",
       code: "H",
       name: "Custom Services",
-      description: "User-defined custom services saved for tailored organization discovery and qualification.",
-      defaultOrgTypes: ["startup", "saas", "tech_company", "devtools_api"],
-      defaultRoles: ["Founder", "CTO", "Head of Product", "Programme Director"]
+      description: "User-defined custom services with automatically derived ICP, buyer categories, signals, exclusions, and scoring weights.",
+      defaultOrgTypes: ["startup", "saas", "sme_business", "individual_founder", "creator_media"],
+      defaultRoles: ["Founder", "CTO", "Head of Product", "Programme Director", "Creator"]
     }
   ];
   const normalizedCustom = customServices.map((cs) => ({
@@ -12724,32 +13975,37 @@ function buildCatalogResponse(customServices = []) {
 }
 function customDocToServiceDefinition(doc) {
   const id = doc.serviceId || `custom_${String(doc._id || doc.name.toLowerCase().replace(/[^a-z0-9]+/g, "_"))}`;
-  const customSignals = (doc.opportunitySignals || []).filter(Boolean).map((sig, idx) => ({
-    id: `${id}_sig_${idx}`,
-    label: sig,
-    description: `Custom commercial signal: ${sig}`,
-    patterns: sig.toLowerCase().split(/[\s,;/]+/).filter((w) => w.length >= 3),
-    weight: 16
-  }));
+  const blueprint = deriveCustomServiceBlueprint({
+    name: doc.name,
+    description: doc.description,
+    deliverables: doc.deliverables,
+    idealCustomerProfile: doc.idealCustomerProfile,
+    targetOrgTypes: doc.targetOrgTypes,
+    relevantIndustries: doc.relevantIndustries,
+    decisionMakerRoles: doc.decisionMakerRoles,
+    opportunitySignals: doc.opportunitySignals,
+    exclusionCriteria: doc.exclusionCriteria,
+    queryTemplates: doc.queryTemplates
+  });
   return {
     id,
     name: doc.name,
-    categoryId: doc.categoryId || "custom",
+    categoryId: doc.categoryId || "custom_services",
     categoryName: doc.categoryName || "Custom Services",
     description: doc.description,
     deliverables: doc.deliverables || [],
-    idealCustomerProfile: doc.idealCustomerProfile || doc.description,
-    targetOrgTypes: doc.targetOrgTypes && doc.targetOrgTypes.length > 0 ? doc.targetOrgTypes : ["startup", "tech_company"],
-    relevantIndustries: doc.relevantIndustries || [],
-    decisionMakerRoles: doc.decisionMakerRoles && doc.decisionMakerRoles.length > 0 ? doc.decisionMakerRoles : ["Founder", "CTO", "Head of Product", "Programme Director"],
-    discoveryStrategies: [`Custom service search for ${doc.name}`],
-    queryTemplates: doc.queryTemplates && doc.queryTemplates.length > 0 ? doc.queryTemplates : [`${doc.name} {industry} {location} contact`, `{orgType} {location} ${doc.name}`],
-    opportunitySignals: customSignals.length > 0 ? customSignals : [SIGNALS.newProductLaunch, SIGNALS.hiringOrScaling],
-    exclusionCriteria: doc.exclusionCriteria || [],
-    preferredAdapters: ["tavily", "duckduckgo", "public_website"],
-    preferredCategories: ["businesses"],
+    idealCustomerProfile: blueprint.idealCustomerProfile,
+    targetOrgTypes: blueprint.targetOrgTypes,
+    relevantIndustries: blueprint.relevantIndustries,
+    decisionMakerRoles: blueprint.decisionMakerRoles,
+    discoveryStrategies: [`Custom buyer discovery for ${doc.name}`],
+    queryTemplates: blueprint.queryTemplates,
+    opportunitySignals: blueprint.opportunitySignals,
+    exclusionCriteria: blueprint.exclusionCriteria,
+    preferredAdapters: blueprint.preferredAdapters,
+    preferredCategories: blueprint.preferredCategories,
     portfolioProofPoints: [],
-    scoringWeights: { serviceFit: 30, opportunitySignal: 25, orgCredibility: 15, decisionMaker: 15, contactability: 15 },
+    scoringWeights: blueprint.scoringWeights,
     isCustom: true
   };
 }
@@ -12819,10 +14075,10 @@ function buildServiceDrivenQueries(params) {
   for (let i = 0; i < services.length; i += 1) {
     const svc = services[i];
     const loc = locationCycle[(i + round) % locationCycle.length];
-    const orgTerm = orgLabels[(i + round) % Math.max(1, orgLabels.length)] || resolveOrgTypeLabel(svc.targetOrgTypes[0] || "tech_company");
-    const industryTerm = industry.trim() || svc.relevantIndustries[0] || "";
-    const roleTerm = roleCycle[(i + round) % Math.max(1, roleCycle.length)] || svc.decisionMakerRoles[0] || "Lead";
-    const signalTerm = opportunitySignals[(i + round) % Math.max(1, opportunitySignals.length)] || svc.opportunitySignals[0]?.label || "";
+    const orgTerm = orgLabels[(i + round) % Math.max(1, orgLabels.length)] || resolveOrgTypeLabel(svc.targetOrgTypes[(i + round) % Math.max(1, svc.targetOrgTypes.length)] || "tech_company");
+    const industryTerm = industry.trim() || svc.relevantIndustries[(i + round) % Math.max(1, svc.relevantIndustries.length)] || "";
+    const roleTerm = roleCycle[(i + round) % Math.max(1, roleCycle.length)] || svc.decisionMakerRoles[0] || "Founder";
+    const signalTerm = opportunitySignals[(i + round) % Math.max(1, opportunitySignals.length)] || svc.opportunitySignals[(i + round) % Math.max(1, svc.opportunitySignals.length)]?.label || "";
     const template = svc.queryTemplates[(round + i) % svc.queryTemplates.length];
     if (template) {
       const rendered = template.replace(/\{industry\}/g, industryTerm).replace(/\{location\}/g, loc).replace(/\{orgType\}/g, orgTerm).replace(/\{role\}/g, roleTerm).replace(/\s+/g, " ").trim();
@@ -12830,11 +14086,11 @@ function buildServiceDrivenQueries(params) {
         queries.push(rendered);
       }
     }
+    const secondaryIndustry = industry.trim() || svc.relevantIndustries[(i + round + 1) % Math.max(1, svc.relevantIndustries.length)] || "";
     const secondary = [
-      industryTerm || orgTerm,
+      secondaryIndustry || orgTerm,
       loc,
-      svc.name.split("&")[0]?.trim(),
-      signalTerm ? signalTerm.split(" ").slice(0, 3).join(" ") : roleTerm,
+      signalTerm ? signalTerm.split(/[,;]/)[0]?.split(" ").slice(0, 4).join(" ") : roleTerm,
       "contact"
     ].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
     if (secondary && !executedSet.has(secondary.toLowerCase())) {
@@ -12842,21 +14098,83 @@ function buildServiceDrivenQueries(params) {
     }
   }
   if (notes.trim()) {
-    const noteQuery = [industry || orgLabels[0] || services[0]?.name, locationCycle[0], notes.trim(), "official website"].filter(Boolean).join(" ").trim();
+    const noteQuery = [
+      industry || orgLabels[0] || services[0]?.name,
+      locationCycle[0],
+      notes.trim(),
+      "official website"
+    ].filter(Boolean).join(" ").trim();
     if (noteQuery && !executedSet.has(noteQuery.toLowerCase())) {
       queries.push(noteQuery);
     }
   }
-  return Array.from(new Set(queries)).slice(0, 10);
+  return Array.from(new Set(queries)).slice(0, 12);
+}
+var HIGH_SPECIFICITY_ORG_KEYWORDS = /* @__PURE__ */ new Set([
+  "saas",
+  "b2b software",
+  "developer portal",
+  "open-source",
+  "open source",
+  "nonprofit",
+  "non-profit",
+  "call for speakers",
+  "peer-to-peer",
+  "smart contract",
+  "blockchain",
+  "web3",
+  "university",
+  "bootcamp",
+  "conference",
+  "hackathon",
+  "buildathon",
+  "accelerator",
+  "innovation hub",
+  "youtube",
+  "youtuber",
+  "podcast",
+  "podcaster",
+  "substack",
+  "devtools",
+  "sdk",
+  "marketing agency",
+  "design agency",
+  "creative studio",
+  "venture capital",
+  "government",
+  "public sector",
+  "clinic",
+  "ecommerce",
+  "e-commerce",
+  "independent consultant",
+  "solo founder"
+]);
+function escapeRegexLiteral(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function textMatchesOrgKeyword(lowerText, kw) {
+  if (kw.length <= 4 || !kw.includes(" ")) {
+    const re = new RegExp(`\\b${escapeRegexLiteral(kw)}\\b`, "i");
+    return re.test(lowerText);
+  }
+  return lowerText.includes(kw);
 }
 function detectOrganizationTypes(text, configuredOrgTypes = []) {
   const lower = text.toLowerCase();
-  const matched = /* @__PURE__ */ new Set();
+  const scored = [];
   for (const opt of ORGANIZATION_TYPE_OPTIONS) {
-    if (opt.keywords.some((kw) => lower.includes(kw))) {
-      matched.add(opt.id);
+    const hits = opt.keywords.filter((kw) => textMatchesOrgKeyword(lower, kw));
+    if (hits.length === 0) continue;
+    const hasHighSpec = hits.some((kw) => HIGH_SPECIFICITY_ORG_KEYWORDS.has(kw));
+    if (hits.length >= 2 || hasHighSpec) {
+      scored.push({
+        id: opt.id,
+        score: hits.length + (hasHighSpec ? 1 : 0)
+      });
     }
   }
+  scored.sort((a, b) => b.score - a.score);
+  const matched = new Set(scored.slice(0, 5).map((s) => s.id));
   for (const customType of configuredOrgTypes) {
     const clean = customType.trim().toLowerCase();
     if (clean && !ORGANIZATION_TYPE_OPTIONS.some((o) => o.id === clean) && lower.includes(clean)) {
@@ -12865,9 +14183,55 @@ function detectOrganizationTypes(text, configuredOrgTypes = []) {
   }
   return Array.from(matched);
 }
+function classifyProspectCategory(params) {
+  const { domain, detectedOrgTypes, identityText, hasChannelMeta, discoveryCategory } = params;
+  const lower = identityText.toLowerCase();
+  if (hasChannelMeta || /youtube\.com|youtu\.be|substack\.com/i.test(domain) || detectedOrgTypes.includes("creator_media") && !detectedOrgTypes.includes("saas") && !detectedOrgTypes.includes("devtools_api") || /\b(youtuber|youtube channel|content creator|podcast host|newsletter creator|patreon)\b/i.test(lower)) {
+    return "creator";
+  }
+  if (detectedOrgTypes.includes("individual_founder") || discoveryCategory === "individuals" || /\b(independent consultant|freelancer|solo founder|personal website|keynote speaker|coach)\b/i.test(lower) && !detectedOrgTypes.includes("enterprise_corp") && !detectedOrgTypes.includes("saas")) {
+    return "individual";
+  }
+  return "organization";
+}
 var HARD_NON_PROSPECT_PATTERNS = [
   /\b(list of top \d+|best \d+ agencies|directory listing|job board|compare pricing|wikipedia|news aggregator|coupon code)\b/i
 ];
+var EDITORIAL_LISTICLE_TITLE_RE = /\b(top\s+\d+|best\s+\d+|\d+\s+best|list\s+of\s+top|\d+\s+.*services\s+every\s+scaling|best\s+.*tools\s+for|why\s+every\s+.*needs)\b/i;
+var COMPETITOR_TECHNICAL_DOCS_RE = /\b(technical documentation services|api documentation services|technical writing services|technical writing agency|documentation agency|documentation services lab|docs[- ]as[- ]a[- ]service|content marketing agency|b2b content agency|hire technical writers|request a free quote)\b/i;
+var COMPETITOR_DEVREL_AGENCY_RE = /\b(devrel agency|developer relations agency|devrel[- ]as[- ]a[- ]service|developer marketing agency|fractional devrel|devrel consultancy)\b/i;
+var COMPETITOR_SOFTWARE_AGENCY_RE = /\b(software development agency|custom software development company|web development agency|outsourcing company|staff augmentation|dedicated development team|hire our developers|it outsourcing)\b/i;
+var COMPETITOR_COMMUNITY_AGENCY_RE = /\b(community management agency|community building agency|community[- ]as[- ]a[- ]service|we manage communities for brands)\b/i;
+var COMPETITOR_EVENT_AGENCY_OR_RESELLER_RE = /\b(event management agency|ticket reseller|buy resale tickets|expired event archive|udemy coupon|course aggregator)\b/i;
+var COMPETITOR_STAFFING_RE = /\b(it staffing agency|tech recruiting agency|staffing firm|placement agency|talent staffing)\b/i;
+var NON_SOFTWARE_CONSTRUCTION_VERTICAL_RE = /\b(architects?|contractors?|construction|building permits?|cad drafting|blueprints?|real estate developers?|civil engineering|structural engineering)\b/i;
+var GENUINE_SOFTWARE_API_CUE_RE = /\b(sdk|rest api|graphql|webhooks?|github|saas|open[- ]source|developer portal|cli|npm|pypi|api reference|api key|oauth)\b/i;
+function isEditorialUrl(urlStr) {
+  return /\/(?:blog|blogs|posts?|articles?|news|insights|tag|category)\b/i.test(urlStr);
+}
+function classifySignalSourceType(urlStr, hasChannelMeta = false) {
+  if (hasChannelMeta || /youtube\.com|youtu\.be|substack\.com/i.test(urlStr)) {
+    return "creator_channel";
+  }
+  const lower = urlStr.toLowerCase();
+  if (/docs\.|\/(?:docs|documentation|developer|developers|api|sdk|reference)\b/.test(lower)) {
+    return "docs_portal";
+  }
+  if (/\/(?:careers|jobs|hiring|join-us|join)\b/.test(lower)) {
+    return "careers_page";
+  }
+  if (/\/(?:events?|hackathon|buildathon|summit|conference|cfp|workshops?|fellowship)\b/.test(lower)) {
+    return "events_page";
+  }
+  if (/\/(?:blog|blogs|news|changelog|releases?|posts?|articles?|insights|announcements?)\b/.test(lower)) {
+    return "announcement_blog";
+  }
+  if (/\/(?:product|platform|features|solutions|pricing|integrations|services)\b/.test(lower)) {
+    return "product_page";
+  }
+  if (urlStr) return "company_homepage";
+  return "search_snippet";
+}
 function extractSentenceAround(text, term) {
   const lower = text.toLowerCase();
   const idx = lower.indexOf(term.toLowerCase());
@@ -12877,20 +14241,184 @@ function extractSentenceAround(text, term) {
   const end = endPeriod !== -1 ? Math.min(text.length, endPeriod + 1) : Math.min(text.length, idx + 150);
   return text.slice(start, end).replace(/\s+/g, " ").trim().slice(0, 220);
 }
+function normalizeSignalTokens(label) {
+  return label.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 3 && !["and", "the", "for", "with"].includes(w));
+}
+function isDuplicateUserSignal(userLabel, builtInSignals) {
+  const normUser = userLabel.toLowerCase().trim();
+  const userTokens = normalizeSignalTokens(userLabel);
+  for (const sig of builtInSignals) {
+    const normSig = sig.label.toLowerCase().trim();
+    if (normSig === normUser || normSig.includes(normUser) || normUser.includes(normSig)) {
+      return true;
+    }
+    if (userTokens.length > 0) {
+      const sigTokens = new Set(normalizeSignalTokens(sig.label));
+      const overlap = userTokens.filter((t) => sigTokens.has(t)).length;
+      if (overlap / userTokens.length >= 0.75) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function buildWhyIndicatesOpportunity(sig, svc) {
+  if (sig.whyTemplate) return sig.whyTemplate;
+  return `Detected evidence of "${sig.label}" indicates realistic buyer demand for ${svc.name}.`;
+}
+function evaluateServiceCompetitorAndVertical(svc, ctx) {
+  const { identityText, fullText, identityPagesCount, hasChannelMeta } = ctx;
+  const combinedCheck = `${identityText}
+${fullText}`;
+  if (svc.categoryId === "software_engineering") {
+    if (COMPETITOR_SOFTWARE_AGENCY_RE.test(identityText)) {
+      return {
+        excluded: true,
+        reason: "Organization appears to be a software outsourcing or staff-augmentation agency rather than an end-client buyer."
+      };
+    }
+    if (svc.id === "eng_web3_p2p" && COMPETITOR_DEVREL_AGENCY_RE.test(combinedCheck)) {
+      return {
+        excluded: true,
+        reason: "Organization is a competing DevRel vendor rather than a Web3 protocol buyer."
+      };
+    }
+  }
+  if (svc.categoryId === "developer_relations") {
+    if (COMPETITOR_DEVREL_AGENCY_RE.test(combinedCheck) || COMPETITOR_TECHNICAL_DOCS_RE.test(combinedCheck)) {
+      return {
+        excluded: true,
+        reason: "Organization appears to be a competing DevRel or technical content agency rather than a product buyer."
+      };
+    }
+    if (!GENUINE_SOFTWARE_API_CUE_RE.test(identityText) && identityPagesCount > 0 && !hasChannelMeta) {
+      return {
+        excluded: true,
+        reason: "No developer-facing product, API, SDK, or open-source surface found on operating pages."
+      };
+    }
+  }
+  if (svc.categoryId === "technical_content") {
+    if (COMPETITOR_TECHNICAL_DOCS_RE.test(combinedCheck) || COMPETITOR_DEVREL_AGENCY_RE.test(combinedCheck)) {
+      return {
+        excluded: true,
+        reason: "Organization appears to be a competing technical writing, DevRel, or documentation agency."
+      };
+    }
+    if (NON_SOFTWARE_CONSTRUCTION_VERTICAL_RE.test(identityText) && !GENUINE_SOFTWARE_API_CUE_RE.test(identityText)) {
+      return {
+        excluded: true,
+        reason: "Organization operates in construction/architecture rather than software or developer products."
+      };
+    }
+    if (!GENUINE_SOFTWARE_API_CUE_RE.test(identityText) && !hasChannelMeta && identityPagesCount > 0) {
+      return {
+        excluded: true,
+        reason: "No software, SaaS, API, or technical developer product confirmed on operating pages."
+      };
+    }
+  }
+  if (svc.categoryId === "developer_education") {
+    if (COMPETITOR_EVENT_AGENCY_OR_RESELLER_RE.test(combinedCheck)) {
+      return {
+        excluded: true,
+        reason: "Candidate appears to be a course aggregator or ticket site rather than a training/event buyer."
+      };
+    }
+  }
+  if (svc.categoryId === "community_building") {
+    if (COMPETITOR_COMMUNITY_AGENCY_RE.test(combinedCheck) || COMPETITOR_DEVREL_AGENCY_RE.test(combinedCheck)) {
+      return {
+        excluded: true,
+        reason: "Organization appears to be a competing community management or DevRel agency."
+      };
+    }
+  }
+  if (svc.categoryId === "events_hackathons") {
+    if (COMPETITOR_EVENT_AGENCY_OR_RESELLER_RE.test(combinedCheck)) {
+      return {
+        excluded: true,
+        reason: "Candidate appears to be a ticket reseller or event logistics vendor rather than an event/ecosystem organizer."
+      };
+    }
+  }
+  if (svc.categoryId === "technical_consulting") {
+    if (COMPETITOR_STAFFING_RE.test(identityText) || COMPETITOR_SOFTWARE_AGENCY_RE.test(identityText)) {
+      return {
+        excluded: true,
+        reason: "Organization appears to be a staffing or software outsourcing vendor rather than a consulting buyer."
+      };
+    }
+  }
+  const identityLower = identityText.toLowerCase();
+  const fullLower = fullText.toLowerCase();
+  const excludedBy = svc.exclusionCriteria.find(
+    (ex) => ex.trim() && (identityLower.includes(ex.toLowerCase()) || fullLower.includes(ex.toLowerCase()))
+  );
+  if (excludedBy) {
+    return {
+      excluded: true,
+      reason: `Matched exclusion rule "${excludedBy}" for ${svc.name}.`
+    };
+  }
+  return { excluded: false, reason: "" };
+}
+function classifyRelationshipRoleForService(params) {
+  const { svc, detectedOrgTypes, signals, identityLower } = params;
+  if (detectedOrgTypes.includes("vc_investor") || /\b(grants programme|ecosystem fund|venture fund)\b/.test(identityLower)) {
+    return "sponsor_funder";
+  }
+  if (svc.id === "edu_speaking_keynotes" && /\b(call for speakers|cfp|speaker application|conference organizer)\b/.test(
+    `${identityLower} ${signals.map((s) => s.evidenceSnippet).join(" ").toLowerCase()}`
+  )) {
+    return "partner_collaborator";
+  }
+  if (svc.categoryId === "events_hackathons" && detectedOrgTypes.includes("conference_event") && /\b(partner|community partner|track partner|co-host)\b/.test(identityLower)) {
+    return "partner_collaborator";
+  }
+  return "potential_buyer";
+}
 function evaluateOrganizationServices(input) {
   const primaryUrl = input.pages[0]?.url || input.website || input.searchSourceUrl || "";
-  const corpusSegments = [
-    ...input.pages.map((p) => ({ text: `${p.title}
-${p.text}`, url: p.url })),
-    ...input.snippet ? [{ text: `${input.company} ${input.snippet}`, url: input.searchSourceUrl || primaryUrl }] : []
+  const identityPages = input.pages.filter((p) => !isEditorialUrl(p.url));
+  const editorialPages = input.pages.filter((p) => isEditorialUrl(p.url));
+  const identityCorpusSegments = [
+    ...identityPages.map((p) => ({
+      text: `${p.title}
+${p.text}`,
+      url: p.url,
+      publishedDate: p.publishedDate || ""
+    })),
+    ...identityPages.length === 0 && input.snippet ? [{ text: `${input.company} ${input.snippet}`, url: input.searchSourceUrl || primaryUrl, publishedDate: "" }] : []
   ];
-  const fullText = [input.company, input.businessSummary, ...corpusSegments.map((s) => s.text)].join("\n");
+  const allCorpusSegments = [
+    ...identityPages.map((p) => ({
+      text: `${p.title}
+${p.text}`,
+      url: p.url,
+      publishedDate: p.publishedDate || ""
+    })),
+    ...editorialPages.map((p) => ({
+      text: `${p.title}
+${p.text}`,
+      url: p.url,
+      publishedDate: p.publishedDate || ""
+    })),
+    ...input.snippet ? [{ text: `${input.company} ${input.snippet}`, url: input.searchSourceUrl || primaryUrl, publishedDate: "" }] : []
+  ];
+  const identityText = [input.company, input.businessSummary, ...identityCorpusSegments.map((s) => s.text)].join("\n");
+  const identityLower = identityText.toLowerCase();
+  const fullText = [input.company, input.businessSummary, ...allCorpusSegments.map((s) => s.text)].join("\n");
   const fullLower = fullText.toLowerCase();
   for (const pat of HARD_NON_PROSPECT_PATTERNS) {
-    if (pat.test(`${input.company} ${input.snippet}`) && input.crawledPagesCount <= 1) {
+    if (pat.test(`${input.company} ${input.snippet}`) && input.crawledPagesCount <= 1 && !input.hasChannelMeta) {
       return {
         qualificationStatus: "rejected",
-        rejectionReason: "Candidate appears to be a directory, listicle, or aggregator rather than an operating organization.",
+        rejectionReason: "Candidate appears to be a directory, listicle, or aggregator rather than an operating organization or buyer.",
+        prospectCategory: "organization",
+        relationshipRole: "irrelevant",
+        primaryActivity: input.businessSummary || input.snippet.slice(0, 180),
+        whyWorthApproaching: "",
         organizationTypes: [],
         serviceOpportunities: [],
         overallRelevanceScore: 0,
@@ -12898,11 +14426,41 @@ ${p.text}`, url: p.url })),
       };
     }
   }
-  const detectedOrgTypes = detectOrganizationTypes(fullText, input.targetOrgTypes);
-  if (input.services.length === 0) {
+  const hitLooksListicle = EDITORIAL_LISTICLE_TITLE_RE.test(
+    `${input.company} ${input.pages[0]?.title || ""} ${input.snippet}`
+  );
+  if (hitLooksListicle && isEditorialUrl(input.searchSourceUrl || primaryUrl) && identityPages.length === 0 && !input.hasChannelMeta) {
     return {
-      qualificationStatus: input.hasVerifiedOrPublishedEmail || input.decisionMakers.length > 0 && input.businessSummary ? "qualified" : "needs_review",
+      qualificationStatus: "rejected",
+      rejectionReason: "Search result is an editorial roundup or explanatory article rather than a buyer organization.",
+      prospectCategory: "organization",
+      relationshipRole: "irrelevant",
+      primaryActivity: input.businessSummary || input.snippet.slice(0, 180),
+      whyWorthApproaching: "",
+      organizationTypes: [],
+      serviceOpportunities: [],
+      overallRelevanceScore: 0,
+      summaryReason: "Rejected as editorial listicle article."
+    };
+  }
+  const detectedOrgTypes = detectOrganizationTypes(identityText || fullText, input.targetOrgTypes);
+  const prospectCategory = classifyProspectCategory({
+    domain: input.domain,
+    detectedOrgTypes,
+    identityText,
+    hasChannelMeta: input.hasChannelMeta,
+    discoveryCategory: input.discoveryCategory
+  });
+  const primaryActivity = (input.businessSummary || input.pages.find((p) => !isEditorialUrl(p.url))?.text.split(/\n+/)[0] || input.snippet || "").replace(/\s+/g, " ").trim().slice(0, 260);
+  if (input.services.length === 0) {
+    const hasContactOrPerson = input.hasVerifiedOrPublishedEmail || input.decisionMakers.length > 0 && Boolean(input.businessSummary);
+    return {
+      qualificationStatus: hasContactOrPerson ? "qualified" : "needs_review",
       rejectionReason: "",
+      prospectCategory,
+      relationshipRole: "potential_buyer",
+      primaryActivity,
+      whyWorthApproaching: primaryActivity ? `Active ${prospectCategory}: ${primaryActivity}` : "",
       organizationTypes: detectedOrgTypes,
       serviceOpportunities: [],
       overallRelevanceScore: 0,
@@ -12911,78 +14469,123 @@ ${p.text}`, url: p.url })),
   }
   const opportunities = [];
   let maxExclusionsTriggered = 0;
+  let competitorRejectionReason = "";
+  const identityOnlySignals = /* @__PURE__ */ new Set(["api_sdk_surface", "developer_adoption", "web3_p2p", "product_launch"]);
+  const isVerifiedCreatorChannel = Boolean(input.hasChannelMeta);
   for (const svc of input.services) {
-    const excludedBy = svc.exclusionCriteria.find((ex) => ex.trim() && fullLower.includes(ex.toLowerCase()));
-    if (excludedBy) {
+    const guard = evaluateServiceCompetitorAndVertical(svc, {
+      identityText,
+      fullText,
+      identityPagesCount: identityPages.length,
+      hasChannelMeta: isVerifiedCreatorChannel
+    });
+    if (guard.excluded) {
       maxExclusionsTriggered += 1;
+      if (!competitorRejectionReason) competitorRejectionReason = guard.reason;
       continue;
     }
+    const weights = svc.scoringWeights || {
+      orgFit: 20,
+      serviceRelevance: 25,
+      opportunityEvidence: 28,
+      decisionMakerRelevance: 15,
+      contactConfidence: 12
+    };
     const orgOverlap = svc.targetOrgTypes.filter((ot) => detectedOrgTypes.includes(ot));
     const configuredOrgOverlap = (input.targetOrgTypes || []).filter((ot) => detectedOrgTypes.includes(ot));
+    const categoryFitsIndividualOrCreator = prospectCategory === "creator" && (svc.targetOrgTypes.includes("creator_media") || svc.preferredCategories.includes("creators")) || prospectCategory === "individual" && (svc.targetOrgTypes.includes("individual_founder") || svc.preferredCategories.includes("individuals"));
+    const orgMatchRatio = Math.min(
+      1,
+      orgOverlap.length * 0.45 + configuredOrgOverlap.length * 0.25 + (categoryFitsIndividualOrCreator ? 0.5 : 0) + (input.crawledPagesCount >= 2 || isVerifiedCreatorChannel ? 0.25 : input.crawledPagesCount === 1 ? 0.15 : 0) + (input.businessSummary.length >= 30 ? 0.15 : 0)
+    );
+    const orgFitScore = Math.round(orgMatchRatio * weights.orgFit);
     const industryTokens = (input.industry || "").toLowerCase().split(/\s+/).filter((t) => t.length >= 3);
     const serviceKeywords = [
       ...svc.name.toLowerCase().split(/[\s,&/]+/),
       ...svc.relevantIndustries.join(" ").toLowerCase().split(/[\s,&/]+/),
       ...industryTokens
-    ].filter((w) => w.length >= 3 && !["and", "for", "the", "with"].includes(w));
+    ].filter((w) => w.length >= 3 && !["and", "for", "the", "with", "services"].includes(w));
     const uniqueKw = Array.from(new Set(serviceKeywords));
-    const kwHits = uniqueKw.filter((kw) => fullLower.includes(kw));
-    let serviceFit = 0;
-    serviceFit += Math.min(16, orgOverlap.length * 8 + configuredOrgOverlap.length * 4);
-    serviceFit += Math.min(19, kwHits.length * 4);
+    const fitHaystack = identityPages.length > 0 ? identityLower : fullLower;
+    const kwHits = uniqueKw.filter((kw) => fitHaystack.includes(kw));
+    const kwRatio = Math.min(1, kwHits.length / Math.max(3, Math.min(6, uniqueKw.length)));
+    const serviceRelevanceScore = Math.round(
+      Math.min(1, kwRatio * 0.8 + (orgOverlap.length > 0 ? 0.2 : 0)) * weights.serviceRelevance
+    );
     const detectedSignals = [];
-    const seenSig = /* @__PURE__ */ new Set();
+    const seenSigLabels = /* @__PURE__ */ new Set();
+    const seenSnippetFingerprints = /* @__PURE__ */ new Set();
+    const filteredUserSignals = (input.userOpportunitySignals || []).filter(
+      (label) => !isDuplicateUserSignal(label, svc.opportunitySignals)
+    );
     const allSignalDefs = [
       ...svc.opportunitySignals,
-      ...(input.userOpportunitySignals || []).map((label, idx) => ({
+      ...filteredUserSignals.map((label, idx) => ({
         id: `user_sig_${idx}`,
         label,
         description: label,
-        patterns: label.toLowerCase().split(/[\s,;/]+/).filter((w) => w.length >= 3),
+        patterns: normalizeSignalTokens(label),
         weight: 14
       }))
     ];
-    let signalScore = 0;
+    let rawSignalPoints = 0;
     for (const sig of allSignalDefs) {
-      if (seenSig.has(sig.label.toLowerCase())) continue;
-      const matchedTerms = [];
+      if (seenSigLabels.has(sig.label.toLowerCase())) continue;
+      const segmentsToSearch = identityOnlySignals.has(sig.id) && identityCorpusSegments.length > 0 ? identityCorpusSegments : allCorpusSegments;
+      const matchedTermsSet = /* @__PURE__ */ new Set();
       let foundUrl = primaryUrl;
       let evidenceSnippet = "";
-      for (const seg of corpusSegments) {
+      let detectedDate = "";
+      let matchedOnOperatingPage = false;
+      for (const seg of segmentsToSearch) {
         const segLower = seg.text.toLowerCase();
         const hits = sig.patterns.filter((pat) => segLower.includes(pat.toLowerCase()));
         if (hits.length > 0) {
-          matchedTerms.push(...hits);
-          foundUrl = seg.url || foundUrl;
+          for (const h of hits) matchedTermsSet.add(h);
           if (!evidenceSnippet) {
+            foundUrl = seg.url || foundUrl;
             evidenceSnippet = extractSentenceAround(seg.text, hits[0]);
+            detectedDate = seg.publishedDate || "";
+            matchedOnOperatingPage = !isEditorialUrl(foundUrl) && foundUrl !== input.searchSourceUrl;
           }
         }
       }
-      if (matchedTerms.length > 0) {
-        seenSig.add(sig.label.toLowerCase());
-        const uniqueTerms = Array.from(new Set(matchedTerms)).slice(0, 4);
-        detectedSignals.push({
-          signalId: sig.id,
-          label: sig.label,
-          evidenceSnippet: evidenceSnippet || `Matched published terms: ${uniqueTerms.join(", ")}`,
-          sourceUrl: foundUrl,
-          matchedTerms: uniqueTerms
-        });
-        signalScore += Math.min(14, sig.weight * 0.65 + uniqueTerms.length * 2);
+      const uniqueTerms = Array.from(matchedTermsSet).slice(0, 4);
+      if (uniqueTerms.length === 0) continue;
+      const snippetText = evidenceSnippet || `Matched published terms: ${uniqueTerms.join(", ")}`;
+      const snippetFingerprint = snippetText.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 56);
+      if (seenSnippetFingerprints.has(`${sig.id}:${snippetFingerprint}`)) continue;
+      if (snippetFingerprint.length >= 24 && seenSnippetFingerprints.has(snippetFingerprint)) {
+        continue;
       }
+      seenSigLabels.add(sig.label.toLowerCase());
+      seenSnippetFingerprints.add(`${sig.id}:${snippetFingerprint}`);
+      if (snippetFingerprint.length >= 24) seenSnippetFingerprints.add(snippetFingerprint);
+      const sourceType = classifySignalSourceType(foundUrl, isVerifiedCreatorChannel && foundUrl === primaryUrl);
+      const confidenceLevel = sourceType === "search_snippet" ? "low" : (matchedOnOperatingPage || sourceType === "creator_channel") && uniqueTerms.length >= 2 ? "high" : sourceType === "announcement_blog" && uniqueTerms.length === 1 ? "low" : "medium";
+      detectedSignals.push({
+        signalId: sig.id,
+        label: sig.label,
+        evidenceSnippet: snippetText,
+        sourceUrl: foundUrl,
+        matchedTerms: uniqueTerms,
+        sourceType,
+        detectedDate,
+        confidenceLevel,
+        whyItIndicatesOpportunity: buildWhyIndicatesOpportunity(sig, svc)
+      });
+      const tierMultiplier = confidenceLevel === "high" ? 1 : confidenceLevel === "medium" ? 0.8 : 0.5;
+      rawSignalPoints += Math.min(14, (sig.weight * 0.55 + uniqueTerms.length * 1.8) * tierMultiplier);
     }
-    signalScore = Math.min(30, Math.round(signalScore));
-    let orgCredibility = 0;
-    if (input.crawledPagesCount >= 2) orgCredibility += 6;
-    else if (input.crawledPagesCount === 1) orgCredibility += 3;
-    if (input.businessSummary.length >= 35) orgCredibility += 4;
-    if (input.hasPhoneOrContactPage) orgCredibility += 2;
+    const opportunityEvidenceScore = Math.min(
+      weights.opportunityEvidence,
+      Math.round(Math.min(30, rawSignalPoints) / 30 * weights.opportunityEvidence)
+    );
     const serviceRolePool = Array.from(
       /* @__PURE__ */ new Set([...input.targetRoles || [], ...svc.decisionMakerRoles])
     ).map((r) => r.toLowerCase());
     const matchedRoleStrings = /* @__PURE__ */ new Set();
-    let bestDmScore = 0;
+    let dmMatchRatio = 0;
     for (const dm of input.decisionMakers) {
       if (dm.fullName && dm.role) {
         const rLower = dm.role.toLowerCase();
@@ -12990,35 +14593,63 @@ ${p.text}`, url: p.url })),
           const toks = target.split(/\s+/).filter((t) => t.length >= 2);
           return rLower.includes(target) || toks.length > 0 && toks.every((t) => rLower.includes(t));
         });
-        if (roleHit) {
-          matchedRoleStrings.add(`${dm.fullName} (${dm.role})`);
-          bestDmScore = Math.max(bestDmScore, 13);
-        } else {
-          matchedRoleStrings.add(`${dm.fullName} (${dm.role})`);
-          bestDmScore = Math.max(bestDmScore, 8);
-        }
+        matchedRoleStrings.add(`${dm.fullName} (${dm.role})`);
+        dmMatchRatio = Math.max(dmMatchRatio, roleHit ? 1 : 0.6);
       } else if (dm.fullName) {
-        bestDmScore = Math.max(bestDmScore, 5);
+        matchedRoleStrings.add(dm.fullName);
+        dmMatchRatio = Math.max(
+          dmMatchRatio,
+          prospectCategory === "creator" || prospectCategory === "individual" ? 0.85 : 0.4
+        );
       }
     }
-    let contactScore = 0;
-    if (input.hasVerifiedOrPublishedEmail) contactScore = 10;
-    else if (input.hasAnyEmail) contactScore = 6;
-    else if (input.hasPhoneOrContactPage) contactScore = 3;
-    const commercialScore = Math.min(100, Math.round(serviceFit + signalScore + orgCredibility + bestDmScore + contactScore));
+    if (dmMatchRatio === 0 && (prospectCategory === "creator" || prospectCategory === "individual")) {
+      dmMatchRatio = 0.75;
+    }
+    const decisionMakerRelevanceScore = Math.round(dmMatchRatio * weights.decisionMakerRelevance);
+    let contactRatio = 0;
+    if (input.hasVerifiedOrPublishedEmail) contactRatio = 1;
+    else if (input.hasAnyEmail) contactRatio = 0.6;
+    else if (input.hasPhoneOrContactPage) contactRatio = 0.25;
+    const contactConfidenceScore = Math.round(contactRatio * weights.contactConfidence);
+    const scoreBreakdown = {
+      orgFit: orgFitScore,
+      serviceRelevance: serviceRelevanceScore,
+      opportunityEvidence: opportunityEvidenceScore,
+      decisionMakerRelevance: decisionMakerRelevanceScore,
+      contactConfidence: contactConfidenceScore
+    };
+    const commercialScore = Math.min(
+      100,
+      orgFitScore + serviceRelevanceScore + opportunityEvidenceScore + decisionMakerRelevanceScore + contactConfidenceScore
+    );
+    const fitMax = weights.orgFit + weights.serviceRelevance;
+    const fitScore = fitMax > 0 ? Math.min(100, Math.round((orgFitScore + serviceRelevanceScore) / fitMax * 100)) : 0;
     const evidenceConfidenceScore = Math.min(
       100,
       Math.round(
-        (input.crawledPagesCount >= 2 ? 30 : input.crawledPagesCount === 1 ? 15 : 5) + (input.hasVerifiedOrPublishedEmail ? 30 : input.hasAnyEmail ? 15 : 0) + (input.decisionMakers.length > 0 ? 20 : 0) + (detectedSignals.length >= 2 ? 20 : detectedSignals.length === 1 ? 10 : 0)
+        (input.crawledPagesCount >= 2 || isVerifiedCreatorChannel ? 30 : input.crawledPagesCount === 1 ? 15 : 5) + (input.hasVerifiedOrPublishedEmail ? 30 : input.hasAnyEmail ? 15 : 0) + (input.decisionMakers.length > 0 || prospectCategory !== "organization" ? 20 : 0) + (detectedSignals.length >= 2 ? 20 : detectedSignals.length === 1 ? 10 : 0)
       )
     );
-    const hasStrongFit = serviceFit >= 12 || detectedSignals.length >= 1 && kwHits.length >= 1;
-    const hasContactOrPerson = input.hasVerifiedOrPublishedEmail || input.hasAnyEmail || input.decisionMakers.length > 0;
+    const hasStrongFit = orgFitScore + serviceRelevanceScore >= 16 || detectedSignals.length >= 1 && kwHits.length >= 1 || detectedSignals.some((s) => s.confidenceLevel === "high") && orgFitScore >= 8;
+    const hasReachableEmail2 = input.hasVerifiedOrPublishedEmail || input.hasAnyEmail;
     if (!hasStrongFit && detectedSignals.length === 0) {
       continue;
     }
+    if ((svc.categoryId === "community_building" || svc.categoryId === "events_hackathons") && (detectedSignals.length === 0 || detectedSignals.length === 1 && detectedSignals[0].matchedTerms.every((t) => t === "discord"))) {
+      continue;
+    }
+    if (detectedSignals.length === 0 && serviceRelevanceScore < Math.round(weights.serviceRelevance * 0.55)) {
+      continue;
+    }
+    const relationshipRole = classifyRelationshipRoleForService({
+      svc,
+      detectedOrgTypes,
+      signals: detectedSignals,
+      identityLower
+    });
     let svcStatus = "rejected";
-    if (commercialScore >= 52 && hasStrongFit && hasContactOrPerson && input.crawledPagesCount >= 1) {
+    if (commercialScore >= 52 && hasStrongFit && detectedSignals.length >= 1 && input.hasVerifiedOrPublishedEmail && (input.crawledPagesCount >= 1 || isVerifiedCreatorChannel)) {
       svcStatus = "qualified";
     } else if (commercialScore >= 32 && (hasStrongFit || detectedSignals.length > 0)) {
       svcStatus = "needs_review";
@@ -13027,20 +14658,22 @@ ${p.text}`, url: p.url })),
     }
     const orgLabelList = orgOverlap.map(resolveOrgTypeLabel);
     const fitReasonParts = [
-      orgLabelList.length > 0 ? `Matches ${orgLabelList.join(", ")} profile` : "",
-      kwHits.length > 0 ? `Published focus aligns with ${kwHits.slice(0, 4).join(", ")}` : "",
+      orgLabelList.length > 0 ? `Matches ${orgLabelList.join(", ")} profile` : prospectCategory !== "organization" ? `Matches ${prospectCategory} buyer profile` : "",
+      kwHits.length > 0 ? `Focus aligns with ${kwHits.slice(0, 4).join(", ")}` : "",
       detectedSignals.length > 0 ? `${detectedSignals.length} commercial signal${detectedSignals.length > 1 ? "s" : ""}: ${detectedSignals.map((s) => s.label).slice(0, 2).join("; ")}` : ""
     ].filter(Boolean);
-    const explanation = fitReasonParts.join(". ") || `Organization aligns with ${svc.name} (${svc.categoryName}).`;
+    const explanation = fitReasonParts.join(". ") || `Prospect aligns with ${svc.name} (${svc.categoryName}).`;
     opportunities.push({
       serviceId: svc.id,
       serviceName: svc.name,
       categoryId: svc.categoryId,
       categoryName: svc.categoryName,
       qualificationStatus: svcStatus,
-      fitScore: Math.min(100, Math.round(serviceFit / 35 * 100)),
+      relationshipRole,
+      fitScore,
       commercialScore,
       evidenceConfidenceScore,
+      scoreBreakdown,
       fitReason: fitReasonParts[0] || `Fits ${svc.name} buyer profile`,
       explanation,
       opportunitySignals: detectedSignals.slice(0, 5),
@@ -13052,21 +14685,35 @@ ${p.text}`, url: p.url })),
   if (opportunities.length === 0) {
     return {
       qualificationStatus: "rejected",
-      rejectionReason: maxExclusionsTriggered > 0 ? "Matched exclusion criteria for selected services." : "No verifiable fit or commercial opportunity signal found for the selected services.",
+      rejectionReason: competitorRejectionReason || (maxExclusionsTriggered > 0 ? "Matched exclusion criteria for selected services." : "No verifiable fit or commercial opportunity signal found for the selected services."),
+      prospectCategory,
+      relationshipRole: maxExclusionsTriggered > 0 ? "competitor_provider" : "irrelevant",
+      primaryActivity,
+      whyWorthApproaching: "",
       organizationTypes: detectedOrgTypes,
       serviceOpportunities: [],
       overallRelevanceScore: 0,
       summaryReason: "No qualified service match."
     };
   }
+  const topOp = opportunities[0];
   const hasQualifiedService = opportunities.some((o) => o.qualificationStatus === "qualified");
-  const orgStatus = hasQualifiedService && (input.hasVerifiedOrPublishedEmail || input.hasAnyEmail || input.decisionMakers.length > 0) ? "qualified" : "needs_review";
+  const hasReachableEmail = input.hasVerifiedOrPublishedEmail || input.hasAnyEmail;
+  const orgStatus = hasQualifiedService && input.hasVerifiedOrPublishedEmail ? "qualified" : "needs_review";
+  const whyWorthApproaching = [
+    topOp.fitReason,
+    topOp.opportunitySignals[0]?.whyItIndicatesOpportunity || ""
+  ].filter(Boolean).join(" \u2014 ").slice(0, 420);
   return {
     qualificationStatus: orgStatus,
-    rejectionReason: orgStatus === "needs_review" ? "Plausible service fit detected, but missing verified public contact or decision-maker evidence." : "",
+    rejectionReason: orgStatus === "needs_review" ? hasReachableEmail ? "Plausible service fit detected, but requires human review before outreach." : "Strong service fit detected, but no publicly published email address was found \u2014 review or add a contact manually." : "",
+    prospectCategory,
+    relationshipRole: topOp.relationshipRole,
+    primaryActivity,
+    whyWorthApproaching,
     organizationTypes: detectedOrgTypes,
     serviceOpportunities: opportunities,
-    overallRelevanceScore: opportunities[0].commercialScore,
+    overallRelevanceScore: topOp.commercialScore,
     summaryReason: `${opportunities.length} matching service(s): ${opportunities.slice(0, 3).map((o) => o.serviceName).join(", ")}`
   };
 }
@@ -13076,6 +14723,10 @@ var stringListTransform = (maxItems = 25) => z12.union([z12.array(z12.string().t
   const list = Array.isArray(val) ? val : val.split(/[,;|\n]+/);
   return Array.from(new Set(list.map((item) => item.trim()).filter(Boolean))).slice(0, maxItems);
 });
+var signalListTransform = (maxItems = 20) => z12.union([z12.array(z12.string().trim().min(1).max(160)), z12.string().trim()]).optional().default([]).transform((val) => {
+  const list = Array.isArray(val) ? val : val.split(/[;|\n]+/);
+  return Array.from(new Set(list.map((item) => item.trim()).filter(Boolean))).slice(0, maxItems);
+});
 var createResearchJobSchema = z12.object({
   industry: z12.string().trim().max(120).optional().default(""),
   location: z12.string().trim().max(120).optional().default(""),
@@ -13083,7 +14734,7 @@ var createResearchJobSchema = z12.object({
   isGlobal: z12.boolean().optional().default(false),
   selectedServiceIds: z12.array(z12.string().trim().min(1).max(120)).max(40).optional().default([]),
   targetOrgTypes: stringListTransform(20),
-  opportunitySignals: stringListTransform(20),
+  opportunitySignals: signalListTransform(20),
   customServices: z12.array(createCustomServiceSchema).max(20).optional().default([]),
   targetRoles: z12.union([z12.array(z12.string().trim().min(1).max(80)), z12.string().trim()]).optional().default([]).transform((val) => {
     const list = Array.isArray(val) ? val : val.split(/[,;|\n]+/);
@@ -13464,6 +15115,9 @@ function extractSameOriginContactLinks(html, baseUrl, maxLinks = 7) {
     const anchorText = match[2].replace(/<[^>]+>/g, " ").toLowerCase();
     const pathAndQuery = `${resolved.pathname}${resolved.search}`.toLowerCase();
     const combined = `${pathAndQuery} ${anchorText}`;
+    if (/^\/(?:blog\/.+|posts?\/.+|articles?\/.+|tag\/|category\/|page\/\d+)/i.test(resolved.pathname)) {
+      continue;
+    }
     let score = 0;
     if (/\b(contact|contact-us|get-in-touch|reach-us|inquiry)\b/.test(combined)) score += 12;
     if (/\b(team|leadership|founders|people|staff|management|our-team|executives|partners|author|profile|organizers)\b/.test(combined)) {
@@ -13473,7 +15127,7 @@ function extractSameOriginContactLinks(html, baseUrl, maxLinks = 7) {
       score += 8;
     }
     if (/\b(about|about-us|company|who-we-are|overview|careers)\b/.test(combined)) score += 7;
-    if (/\b(services|solutions|practice|locations|offices)\b/.test(combined)) score += 5;
+    if (/\b(services|solutions|practice|pricing|product|platform|locations|offices)\b/.test(combined)) score += 5;
     if (score > 0) {
       seen.add(urlKey);
       scored.push({ url: normalizedUrl, score });
@@ -13777,7 +15431,10 @@ ${pageSnippet}`);
     return htmlForLinks ? res.body : "";
   };
   let homeHtml = "";
-  const initialTargets = Array.from(/* @__PURE__ */ new Set([valid.url.toString(), rootUrl]));
+  const isDeepArticleEntry = /^\/(?:blog|blogs|posts?|articles?|news|insights|tag|category)\/.+/i.test(
+    valid.url.pathname
+  );
+  const initialTargets = Array.from(/* @__PURE__ */ new Set([rootUrl, valid.url.toString()]));
   for (const targetUrl of initialTargets) {
     if (signal?.aborted) break;
     if (crawledUrls.length > 0) break;
@@ -13792,7 +15449,8 @@ ${pageSnippet}`);
   const MAX_TOTAL_PAGES = getEnvConfig().researchCrawlMaxPages;
   const baseForLinks = crawledUrls[0] || rootUrl;
   const subLinks = extractSameOriginContactLinks(homeHtml, baseForLinks, MAX_TOTAL_PAGES);
-  const filteredSubLinks = subLinks.filter(
+  const entrySubUrl = !isDeepArticleEntry && normalizeCrawlUrlKey(valid.url.toString()) !== normalizeCrawlUrlKey(baseForLinks) ? [valid.url.toString()] : [];
+  const filteredSubLinks = Array.from(/* @__PURE__ */ new Set([...entrySubUrl, ...subLinks])).filter(
     (u) => !crawledKeySet.has(normalizeCrawlUrlKey(u))
   );
   const fetchedSubResults = [];
@@ -14677,12 +16335,18 @@ ${JSON.stringify(promptPayload, null, 2)}
       fallbackLinkedIn: verifiedLinkedIn.value,
       fallbackSourceUrl: verifiedName.evidence.sourceUrl || ev.candidate.website
     });
+    const aiPages = buildDeterministicCandidatePages(ev);
     const evalSummary = evaluateOrganizationServices({
       company: companyName,
       domain: ev.candidate.domain,
       website: ev.crawl?.website || ev.candidate.website,
       businessSummary: verifiedSummary.value,
-      pages: buildDeterministicCandidatePages(ev),
+      pages: aiPages.map((p) => ({
+        url: p.url,
+        title: p.title,
+        text: p.text,
+        publishedDate: detExtras.structuredData.pageDates[p.url] || ""
+      })),
       snippet: ev.candidate.snippet,
       searchSourceUrl: ev.candidate.searchSourceUrl,
       decisionMakers,
@@ -14694,7 +16358,9 @@ ${JSON.stringify(promptPayload, null, 2)}
       targetOrgTypes: job.query.targetOrgTypes || [],
       targetRoles: job.query.targetRoles || [],
       userOpportunitySignals: job.query.opportunitySignals || [],
-      industry: job.query.industry
+      industry: job.query.industry,
+      hasChannelMeta: Boolean(ev.candidate.channelMeta),
+      discoveryCategory: job.query.category || "businesses"
     });
     const finalScore = resolvedServices.length > 0 && evalSummary.overallRelevanceScore > 0 ? Math.round(evalSummary.overallRelevanceScore * 0.65 + relevance.score * 0.35) : relevance.score;
     extracted.push({
@@ -14704,6 +16370,10 @@ ${JSON.stringify(promptPayload, null, 2)}
       location: verifiedLocation.value,
       website: ev.crawl?.website || ev.candidate.website,
       businessSummary: verifiedSummary.value,
+      prospectCategory: evalSummary.prospectCategory,
+      relationshipRole: evalSummary.relationshipRole,
+      primaryActivity: evalSummary.primaryActivity,
+      whyWorthApproaching: evalSummary.whyWorthApproaching,
       organizationTypes: evalSummary.organizationTypes,
       qualificationStatus: evalSummary.qualificationStatus,
       rejectionReason: evalSummary.rejectionReason,
@@ -14822,7 +16492,7 @@ async function resolveDeterministicEmailWithVerification(det, ev, seenEmails, em
       candidatesToTry.push({
         email: descEmail,
         foundOnUrl: ev.candidate.channelMeta?.channelUrl || ev.candidate.searchSourceUrl,
-        sourceKind: "snippet",
+        sourceKind: "structured_data",
         method: "youtube_channel_description",
         isRole: isRoleBasedEmail(descEmail)
       });
@@ -14942,9 +16612,9 @@ function buildProspectDecisionMakers(params) {
     if (!key || seenNames.has(key)) continue;
     seenNames.add(key);
     const parts = splitNameParts(cand.fullName);
-    const personalEmail = cand.email || "";
+    const personalEmail = cand.email && !isRoleBasedEmail(cand.email) ? cand.email : "";
     const hasPersonalEmail = Boolean(personalEmail);
-    const fallbackMatchesThisPerson = !hasPersonalEmail && primaryEmail && primaryEmailConfidence === "verified_published" && list.length === 0 && det.identity.candidates.length === 1;
+    const fallbackMatchesThisPerson = !hasPersonalEmail && primaryEmail && primaryEmailConfidence === "verified_published" && !isRoleBasedEmail(primaryEmail) && list.length === 0 && det.identity.candidates.length === 1;
     const assignedEmail = hasPersonalEmail ? personalEmail : fallbackMatchesThisPerson ? primaryEmail : "";
     list.push({
       fullName: cand.fullName,
@@ -14962,14 +16632,15 @@ function buildProspectDecisionMakers(params) {
   }
   if (list.length === 0 && fallbackFullName.trim()) {
     const parts = splitNameParts(fallbackFullName);
+    const allowFallbackPersonalEmail = Boolean(primaryEmail) && primaryEmailConfidence === "verified_published" && !isRoleBasedEmail(primaryEmail);
     list.push({
       fullName: fallbackFullName.trim(),
       firstName: parts.firstName,
       lastName: parts.lastName,
       role: fallbackRole.trim(),
-      email: primaryEmail,
-      emailConfidence: primaryEmailConfidence,
-      emailVerification: primaryEmailVerification,
+      email: allowFallbackPersonalEmail ? primaryEmail : "",
+      emailConfidence: allowFallbackPersonalEmail ? primaryEmailConfidence : "not_found",
+      ...allowFallbackPersonalEmail ? { emailVerification: primaryEmailVerification } : {},
       linkedinUrl: fallbackLinkedIn,
       sourceUrl: fallbackSourceUrl,
       extractionMethod: "verified_primary_contact",
@@ -15076,7 +16747,12 @@ async function enrichCandidateDeterministically(job, ev, seenEmails, modeLabel, 
     domain: ev.candidate.domain,
     website: ev.crawl?.website || ev.candidate.website,
     businessSummary,
-    pages: pages.map((p) => ({ url: p.url, title: p.title, text: p.text })),
+    pages: pages.map((p) => ({
+      url: p.url,
+      title: p.title,
+      text: p.text,
+      publishedDate: det.structuredData.pageDates[p.url] || ""
+    })),
     snippet: ev.candidate.snippet,
     searchSourceUrl: ev.candidate.searchSourceUrl,
     decisionMakers,
@@ -15088,7 +16764,9 @@ async function enrichCandidateDeterministically(job, ev, seenEmails, modeLabel, 
     targetOrgTypes: job.query.targetOrgTypes || [],
     targetRoles: job.query.targetRoles || [],
     userOpportunitySignals: job.query.opportunitySignals || [],
-    industry: job.query.industry
+    industry: job.query.industry,
+    hasChannelMeta: Boolean(ev.candidate.channelMeta),
+    discoveryCategory: job.query.category || "businesses"
   });
   const finalRelevanceScore = resolvedServices.length > 0 && evalSummary.overallRelevanceScore > 0 ? Math.round(evalSummary.overallRelevanceScore * 0.65 + relevance.score * 0.35) : relevance.score;
   const socialLinks = {
@@ -15110,6 +16788,10 @@ async function enrichCandidateDeterministically(job, ev, seenEmails, modeLabel, 
       location,
       website: ev.crawl?.website || ev.candidate.website,
       businessSummary,
+      prospectCategory: evalSummary.prospectCategory,
+      relationshipRole: evalSummary.relationshipRole,
+      primaryActivity: evalSummary.primaryActivity,
+      whyWorthApproaching: evalSummary.whyWorthApproaching,
       organizationTypes: evalSummary.organizationTypes,
       qualificationStatus: evalSummary.qualificationStatus,
       rejectionReason: evalSummary.rejectionReason,
@@ -15280,7 +16962,12 @@ async function runHybridBatchProspects(job, evidenceBatch, deps) {
       domain: ev.candidate.domain,
       website: prospect.website,
       businessSummary,
-      pages: pages.map((p) => ({ url: p.url, title: p.title, text: p.text })),
+      pages: pages.map((p) => ({
+        url: p.url,
+        title: p.title,
+        text: p.text,
+        publishedDate: det.structuredData.pageDates[p.url] || ""
+      })),
       snippet: ev.candidate.snippet,
       searchSourceUrl: ev.candidate.searchSourceUrl,
       decisionMakers,
@@ -15292,7 +16979,9 @@ async function runHybridBatchProspects(job, evidenceBatch, deps) {
       targetOrgTypes: job.query.targetOrgTypes || [],
       targetRoles: job.query.targetRoles || [],
       userOpportunitySignals: job.query.opportunitySignals || [],
-      industry: job.query.industry
+      industry: job.query.industry,
+      hasChannelMeta: Boolean(ev.candidate.channelMeta),
+      discoveryCategory: job.query.category || "businesses"
     });
     const finalRelevanceScore = resolvedServices.length > 0 && evalSummary.overallRelevanceScore > 0 ? Math.round(evalSummary.overallRelevanceScore * 0.65 + relevance.score * 0.35) : relevance.score;
     return {
@@ -15310,6 +16999,10 @@ async function runHybridBatchProspects(job, evidenceBatch, deps) {
       emailVerification,
       fieldEvidence: mergedFieldEvidence,
       evidenceConfidence,
+      prospectCategory: evalSummary.prospectCategory,
+      relationshipRole: evalSummary.relationshipRole,
+      primaryActivity: evalSummary.primaryActivity,
+      whyWorthApproaching: evalSummary.whyWorthApproaching,
       organizationTypes: evalSummary.organizationTypes,
       qualificationStatus: evalSummary.qualificationStatus,
       rejectionReason: evalSummary.rejectionReason,
@@ -15715,6 +17408,10 @@ async function performModularDiscoveryForQuery(job, queryStr, deps, includeExtra
     seenDomains.add(cand.domain);
     combined.push(cand);
   };
+  const resolvedServices = getJobResolvedServices(job);
+  const serviceWantsCreators = resolvedServices.some(
+    (svc) => svc.preferredCategories.includes("creators")
+  );
   if (includeExtraAdapters) {
     const adapterReq = {
       query: queryStr,
@@ -15726,7 +17423,7 @@ async function performModularDiscoveryForQuery(job, queryStr, deps, includeExtra
     };
     const directCandidates = await publicWebsiteAdapter.discover(adapterReq);
     for (const c of directCandidates) pushCandidate(c);
-    if ((category === "creators" || Boolean(deps.youtubeFetchFn)) && youtubeDiscoveryAdapter.isAvailable({
+    if ((category === "creators" || serviceWantsCreators || Boolean(deps.youtubeFetchFn)) && youtubeDiscoveryAdapter.isAvailable({
       youtubeApiKey: deps.youtubeApiKey,
       youtubeFetchFn: deps.youtubeFetchFn
     })) {
@@ -16484,6 +18181,10 @@ function serializeResearchJob(job) {
       location: p.location,
       website: p.website,
       businessSummary: p.businessSummary,
+      prospectCategory: p.prospectCategory || "organization",
+      relationshipRole: p.relationshipRole || "potential_buyer",
+      primaryActivity: p.primaryActivity || "",
+      whyWorthApproaching: p.whyWorthApproaching || "",
       organizationTypes: p.organizationTypes || [],
       qualificationStatus: p.qualificationStatus || "qualified",
       rejectionReason: p.rejectionReason || "",
@@ -16606,11 +18307,8 @@ researchRouter.post("/services", async (req, res) => {
     const data = parsed.data;
     const slugBase = data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
     const serviceId = data.serviceId?.trim() || `custom-${slugBase || "service"}-${crypto9.randomUUID().slice(0, 6)}`;
-    const created = await CustomResearchService.create({
-      serviceId,
+    const blueprint = deriveCustomServiceBlueprint({
       name: data.name,
-      categoryId: data.categoryId || "custom_services",
-      categoryName: data.categoryName || "Custom Services",
       description: data.description,
       deliverables: data.deliverables,
       idealCustomerProfile: data.idealCustomerProfile,
@@ -16620,6 +18318,21 @@ researchRouter.post("/services", async (req, res) => {
       opportunitySignals: data.opportunitySignals,
       exclusionCriteria: data.exclusionCriteria,
       queryTemplates: data.queryTemplates
+    });
+    const created = await CustomResearchService.create({
+      serviceId,
+      name: data.name,
+      categoryId: data.categoryId || "custom_services",
+      categoryName: data.categoryName || "Custom Services",
+      description: data.description,
+      deliverables: data.deliverables,
+      idealCustomerProfile: data.idealCustomerProfile || blueprint.idealCustomerProfile,
+      targetOrgTypes: data.targetOrgTypes.length > 0 ? data.targetOrgTypes : blueprint.targetOrgTypes,
+      relevantIndustries: data.relevantIndustries.length > 0 ? data.relevantIndustries : blueprint.relevantIndustries,
+      decisionMakerRoles: data.decisionMakerRoles.length > 0 ? data.decisionMakerRoles : blueprint.decisionMakerRoles,
+      opportunitySignals: data.opportunitySignals.length > 0 ? data.opportunitySignals : blueprint.opportunitySignals.map((sig) => sig.label),
+      exclusionCriteria: data.exclusionCriteria.length > 0 ? data.exclusionCriteria : blueprint.exclusionCriteria,
+      queryTemplates: data.queryTemplates.length > 0 ? data.queryTemplates : blueprint.queryTemplates
     });
     res.status(201).json({
       service: customDocToServiceDefinition(created)

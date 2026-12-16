@@ -21,6 +21,7 @@ import mongoose from 'mongoose';
 import { Lead, LeadResearchJob, Suppression } from '../models/index.ts';
 import {
   buildSearchQueriesForJob,
+  crawlCandidateWebsite,
   createLeadResearchJob,
   createResearchJobSchema,
   generateResearchDraftEmails,
@@ -35,16 +36,21 @@ import {
   createCustomServiceSchema,
   customDocToServiceDefinition,
   DEFAULT_SERVICE_CATALOGUE,
+  deriveCustomServiceBlueprint,
+  detectOrganizationTypes,
   evaluateOrganizationServices,
   ORGANIZATION_TYPE_OPTIONS,
   PORTFOLIO_CAPABILITIES_SUMMARY,
+  resolveServicesForJob,
   suggestRolesForServices,
 } from '../utils/research/serviceCatalogue.ts';
 import {
   extractContacts,
+  extractExtractiveSummary,
   extractIdentity,
   extractStructuredData,
 } from '../utils/research/extractors.ts';
+import { mapWebHitToDiscoveryCandidate } from '../utils/research/sourceAdapters.ts';
 
 let passed = 0;
 async function runTest(name: string, fn: () => void | Promise<void>) {
@@ -656,6 +662,748 @@ await runTest('8. First-touch draft generation receives matched services and opp
   } finally {
     harness.restore();
   }
+});
+
+await runTest('9. Regression: blog hit normalization, root-first crawl, Use Case filter, and comma-safe signals', async () => {
+  // 9a. Title + URL normalization for deep blog listicle hits
+  const mappedLuhhu = mapWebHitToDiscoveryCandidate(
+    {
+      title: 'Best API Documentation Tools for SaaS Teams (And How to Choose) | Luhhu',
+      url: 'https://luhhu.test/blog/best-api-documentation-tools-for-saas-teams',
+      snippet: 'Comparing tools for API documentation.',
+      query: 'q',
+    },
+    'tavily',
+    'businesses'
+  );
+  assert.ok(mappedLuhhu);
+  assert.equal(mappedLuhhu.company, 'Luhhu');
+  assert.equal(mappedLuhhu.website, 'https://luhhu.test/');
+
+  const mappedHeadline = mapWebHitToDiscoveryCandidate(
+    {
+      title: '6 technical documentation services every scaling SaaS product needs',
+      url: 'https://hackmamba.test/blog/technical-documentation-services',
+      snippet: 'Services for SaaS teams.',
+      query: 'q',
+    },
+    'tavily',
+    'businesses'
+  );
+  assert.ok(mappedHeadline);
+  assert.equal(mappedHeadline.company, 'Hackmamba');
+
+  // 9b. Signal labels with commas must NOT shatter into fragments
+  const parsedJob = createResearchJobSchema.parse({
+    selectedServiceIds: ['content_docs_api'],
+    isGlobal: true,
+    opportunitySignals: 'Active technical blog, changelog, or guides hub; Public API, SDK, or developer platform',
+  });
+  assert.equal(parsedJob.opportunitySignals.length, 2);
+  assert.equal(parsedJob.opportunitySignals[0], 'Active technical blog, changelog, or guides hub');
+
+  // 9c. Crawl root homepage first even if passed a subpage, and skip random blog posts in extractive summary
+  const crawl = await crawlCandidateWebsite('https://luhhu.test/blog/best-api-documentation-tools', {
+    skipCache: true,
+    fetchPageFn: async (url) => {
+      if (url === 'https://luhhu.test/' || url === 'https://luhhu.test') {
+        return {
+          ok: true,
+          status: 200,
+          url,
+          finalUrl: 'https://luhhu.test/',
+          contentType: 'text/html',
+          body: `<html><head><title>Luhhu | Workflow Automation SaaS</title></head><body>
+            <p>Luhhu builds workflow automation software and API integrations for modern product teams.</p>
+            <a href="/blog/top-5-ai-video-tools">Top 5 AI Video Tools</a>
+          </body></html>`,
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        url,
+        finalUrl: url,
+        contentType: 'text/html',
+        body: `<html><head><title>Top 5 AI Video Tools</title></head><body><p>Top 5 AI Video Tools for Creating Social Media Content in 2026.</p></body></html>`,
+      };
+    },
+  });
+  assert.ok(crawl);
+  assert.equal(crawl.website, 'https://luhhu.test/');
+
+  // 9d. "Use Case" following lowercase "by" must NEVER extract as a person name
+  const identityPages = [
+    {
+      url: 'https://luhhu.test/blog/best-api-tools',
+      title: 'Best API Docs Tools | Luhhu',
+      text: 'Filter tools by Use Case or sort by Open Source.\nBy Andrew Davison\nCompare API Reference features.',
+    },
+  ];
+  const st = extractStructuredData(identityPages);
+  const ct = extractContacts(identityPages, st, 'luhhu.test');
+  const idRes = extractIdentity(identityPages, st, ct, ['Head of Content']);
+  assert.ok(!idRes.candidates.some((c) => c.fullName === 'Use Case'), 'Use Case should never be extracted as a person');
+  assert.ok(!idRes.candidates.some((c) => c.fullName === 'Open Source'));
+  assert.ok(idRes.candidates.some((c) => c.fullName === 'Andrew Davison'));
+
+  // 9e. Summary engine prioritizes homepage/about over blog listicle text
+  const summaryField = extractExtractiveSummary(
+    [
+      {
+        url: 'https://luhhu.test/blog/top-5-video-tools',
+        title: 'Top 5 AI Video Tools',
+        text: 'Top 5 AI Video Tools for Creating Social Media Content in 2026 with SaaS developer API workflows.',
+      },
+      {
+        url: 'https://luhhu.test/',
+        title: 'Luhhu',
+        text: 'Luhhu provides workflow automation software and custom API integration dashboards for SaaS teams.',
+      },
+    ],
+    st,
+    { industry: 'SaaS', targetRoles: ['CTO'] }
+  );
+  assert.ok(summaryField.value?.includes('workflow automation'), `Expected homepage summary, got: ${summaryField.value}`);
+
+  // 9f. Org type classification caps noisy tags and rejects unrelated vertical
+  const orgTypes = detectOrganizationTypes(
+    'We build developer API SDK platforms and SaaS dashboards for enterprise clients.'
+  );
+  assert.ok(orgTypes.length <= 5);
+  assert.ok(orgTypes.includes('devtools_api'));
+  assert.ok(!orgTypes.includes('university_edu'));
+});
+
+await runTest('10. Competitor agencies, wrong-vertical firms, and zero-email candidates are gated properly', async () => {
+  const harness = createInMemoryResearchJobHarness();
+  const leadsMock = mockEmptyLeadsAndSuppressions();
+
+  try {
+    const job = await createLeadResearchJob({
+      selectedServiceIds: ['content_docs_api', 'content_tutorials_video'],
+      targetOrgTypes: ['devtools_api', 'saas'],
+      isGlobal: true,
+      opportunitySignals: 'Active technical blog, changelog, or guides hub',
+      desiredCount: 1,
+      enrichmentMode: 'deterministic',
+      runImmediately: false,
+    });
+
+    const hits: WebSearchHit[] = [
+      // Competitor / wrong-vertical firm (architectural & construction documentation)
+      {
+        title: 'Documentation Services Lab | Request a free quote',
+        url: 'https://documentationserviceslab.test/',
+        snippet: 'Good documentation supports architects, developers, contractors and seamless construction.',
+        query: 'q',
+      },
+      // Competitor DevRel / documentation agency blog post
+      {
+        title: '6 technical documentation services every scaling SaaS product needs',
+        url: 'https://hackmamba.test/blog/technical-documentation-services',
+        snippet: 'As a DevRel agency and technical writing agency we help SaaS products.',
+        query: 'q',
+      },
+      // Valid SaaS product org WITH fit, signals, and NO email -> needs_review (never Qualified)
+      {
+        title: 'NoEmailDev | Cloud API Platform',
+        url: 'https://noemaildev.test/',
+        snippet: 'Cloud API platform and SDK workspace for engineering teams.',
+        query: 'q',
+      },
+      // Valid SaaS product org WITH fit, signals, AND published email -> Qualified
+      {
+        title: 'PulseAPI | Developer API & SDK Platform',
+        url: 'https://pulseapi.test/',
+        snippet: 'Developer API platform with REST API reference, SDK documentation, and changelog.',
+        query: 'q',
+      },
+    ];
+
+    const siteHtml: Record<string, string> = {
+      'https://documentationserviceslab.test/': `<html><head><title>Documentation Services Lab</title></head><body>
+        <p>We support architects, developers, contractors and design teams with accurate documentation for seamless construction. Request a free quote.</p>
+        <a href="mailto:quotes@documentationserviceslab.test">quotes@documentationserviceslab.test</a>
+      </body></html>`,
+      'https://hackmamba.test/': `<html><head><title>Hackmamba - DevRel Agency</title></head><body>
+        <p>Hackmamba is a full-service developer relations agency and technical writing agency helping developer tools grow.</p>
+        <a href="mailto:hello@hackmamba.test">hello@hackmamba.test</a>
+      </body></html>`,
+      'https://noemaildev.test/': `<html><head><title>NoEmailDev</title></head><body>
+        <p>NoEmailDev is a SaaS developer platform providing REST APIs, SDK documentation, webhooks, and a developer portal for engineering teams.</p>
+      </body></html>`,
+      'https://pulseapi.test/': `<html><head><title>PulseAPI</title></head><body>
+        <p>PulseAPI is a B2B SaaS developer platform offering REST APIs, client SDKs, webhooks, changelog guides, and an open developer portal.</p>
+        <a href="/team">Team</a>
+      </body></html>`,
+      'https://pulseapi.test/team': `<html><head><title>Team</title></head><body>
+        <p>Maya Lin - Technical Content Manager</p>
+        <a href="mailto:maya@pulseapi.test">maya@pulseapi.test</a>
+      </body></html>`,
+    };
+
+    const completed = await runResearchJobUntilStop(String(job._id), {
+      skipCache: true,
+      sleepFn: async () => undefined,
+      emailVerifierDeps: {
+        dnsResolveMxFn: async () => [{ exchange: 'mx.example.test', priority: 10 }],
+        dnsResolveHostFn: async () => ['93.184.216.34'],
+      },
+      searchWebFn: async (q) => hits.map((h) => ({ ...h, query: q })),
+      fetchPageFn: async (url) => {
+        const clean = url.endsWith('/') || url.split('/').length > 3 ? url : `${url}/`;
+        const html = siteHtml[clean] || siteHtml[url] || siteHtml[`${url}/`];
+        if (!html) {
+          return { ok: false, status: 404, url, finalUrl: url, contentType: 'text/html', body: '', error: 'Not found' };
+        }
+        return { ok: true, status: 200, url, finalUrl: url, contentType: 'text/html', body: html };
+      },
+    });
+
+    assert.ok(completed);
+    assert.ok(!completed.prospects.some((p) => p.domain === 'documentationserviceslab.test'), 'Construction/docs agency must be rejected');
+    assert.ok(!completed.prospects.some((p) => p.domain === 'hackmamba.test'), 'DevRel agency competitor must be rejected');
+    assert.ok((completed.progress.organizationsRejected || 0) >= 2);
+
+    const noEmail = completed.prospects.find((p) => p.domain === 'noemaildev.test');
+    if (noEmail) {
+      assert.equal(noEmail.qualificationStatus, 'needs_review', 'Organization without email must never be Qualified');
+    }
+
+    const pulse = completed.prospects.find((p) => p.domain === 'pulseapi.test');
+    assert.ok(pulse);
+    assert.equal(pulse.qualificationStatus, 'qualified');
+    for (const op of pulse.serviceOpportunities || []) {
+      const sigLabels = op.opportunitySignals.map((s) => s.label);
+      assert.equal(new Set(sigLabels).size, sigLabels.length, 'Opportunity signals should not duplicate user input matching built-in signal');
+    }
+  } finally {
+    harness.restore();
+    leadsMock.restore();
+  }
+});
+
+await runTest('11. All 8 services (A-H) evaluate distinct buyers with weighted scoreBreakdown and rich signal metadata', async () => {
+  const byId = new Map(DEFAULT_SERVICE_CATALOGUE.map((s) => [s.id, s]));
+
+  // A. Software Engineering: Non-tech SME clinic seeking patient portal & web platform
+  const svcA = byId.get('eng_saas_mvp')!;
+  const evalA = evaluateOrganizationServices({
+    company: 'DentalCare Group',
+    domain: 'dentalcare-group.test',
+    website: 'https://dentalcare-group.test/',
+    businessSummary: 'Multi-location dental clinic building a patient booking web application and customer portal.',
+    pages: [
+      {
+        url: 'https://dentalcare-group.test/',
+        title: 'DentalCare Group',
+        text: 'We are launching a new patient booking web application and custom portal across 6 clinic locations. Now hiring software engineers.',
+        publishedDate: '2026-04-02',
+      },
+    ],
+    snippet: 'Multi-location dental clinic launching patient booking platform.',
+    searchSourceUrl: 'https://dentalcare-group.test/',
+    decisionMakers: [{ fullName: 'Dr. Omar Bello', role: 'Founder & Managing Director' }],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 2,
+    services: [svcA],
+    targetOrgTypes: ['sme_business'],
+    industry: 'Healthcare Clinic',
+  });
+  assert.equal(evalA.qualificationStatus, 'qualified');
+  assert.equal(evalA.serviceOpportunities[0]?.serviceId, svcA.id);
+  assert.ok(evalA.serviceOpportunities[0]?.scoreBreakdown);
+  assert.equal(evalA.serviceOpportunities[0]?.opportunitySignals[0]?.detectedDate, '2026-04-02');
+  assert.ok(evalA.serviceOpportunities[0]?.opportunitySignals[0]?.whyItIndicatesOpportunity);
+  assert.ok(evalA.whyWorthApproaching.length > 10);
+
+  // B. Developer Relations
+  const svcB = byId.get('devrel_strategy_advocacy')!;
+  const evalB = evaluateOrganizationServices({
+    company: 'ApiForge',
+    domain: 'apiforge.test',
+    website: 'https://apiforge.test/',
+    businessSummary: 'Cloud API platform expanding developer adoption, SDK onboarding, and developer relations.',
+    pages: [
+      {
+        url: 'https://apiforge.test/careers',
+        title: 'Careers at ApiForge',
+        text: 'ApiForge provides REST APIs and TypeScript SDKs. Hiring our first developer advocate and scaling developer community onboarding.',
+      },
+    ],
+    snippet: 'Cloud API platform hiring developer advocate.',
+    searchSourceUrl: 'https://apiforge.test/careers',
+    decisionMakers: [{ fullName: 'Nadia Khan', role: 'Head of Developer Relations' }],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 2,
+    services: [svcB],
+  });
+  assert.equal(evalB.qualificationStatus, 'qualified');
+  assert.equal(evalB.serviceOpportunities[0]?.opportunitySignals[0]?.sourceType, 'careers_page');
+
+  // C. Technical Documentation
+  const svcC = byId.get('content_docs_api')!;
+  const evalC = evaluateOrganizationServices({
+    company: 'CloudLedger',
+    domain: 'cloudledger.test',
+    website: 'https://cloudledger.test/',
+    businessSummary: 'B2B financial API SaaS with OpenAPI reference, webhooks, and changelog.',
+    pages: [
+      {
+        url: 'https://cloudledger.test/docs',
+        title: 'CloudLedger API Docs',
+        text: 'CloudLedger offers a REST API, GraphQL webhooks, SDK reference, and OpenAPI changelog for developers.',
+      },
+    ],
+    snippet: 'CloudLedger API docs.',
+    searchSourceUrl: 'https://cloudledger.test/docs',
+    decisionMakers: [{ fullName: 'Sam Patel', role: 'CTO' }],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 2,
+    services: [svcC],
+  });
+  assert.equal(evalC.qualificationStatus, 'qualified');
+  assert.equal(evalC.serviceOpportunities[0]?.opportunitySignals[0]?.sourceType, 'docs_portal');
+
+  // D. Speaking / Education -> Partner / Collaborator role
+  const svcD = byId.get('edu_speaking_keynotes')!;
+  const evalD = evaluateOrganizationServices({
+    company: 'DevSummit Lagos',
+    domain: 'devsummit-lagos.test',
+    website: 'https://devsummit-lagos.test/',
+    businessSummary: 'Annual West Africa software engineering conference and developer summit.',
+    pages: [
+      {
+        url: 'https://devsummit-lagos.test/cfp',
+        title: 'Call for Speakers | DevSummit Lagos',
+        text: 'Submit your workshop or keynote proposal to our Call for Speakers for the upcoming engineering conference.',
+      },
+    ],
+    snippet: 'Call for speakers open for DevSummit Lagos conference.',
+    searchSourceUrl: 'https://devsummit-lagos.test/cfp',
+    decisionMakers: [{ fullName: 'Tunde Ade', role: 'Conference Organizer' }],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 2,
+    services: [svcD],
+  });
+  assert.equal(evalD.qualificationStatus, 'qualified');
+  assert.equal(evalD.relationshipRole, 'partner_collaborator');
+
+  // E. Community Building
+  const svcE = byId.get('comm_strategy_management')!;
+  const evalE = evaluateOrganizationServices({
+    company: 'ChainBuilders',
+    domain: 'chainbuilders.test',
+    website: 'https://chainbuilders.test/',
+    businessSummary: 'Open-source developer ecosystem running regional chapters and ambassador programmes.',
+    pages: [
+      {
+        url: 'https://chainbuilders.test/community',
+        title: 'Ambassador Programme',
+        text: 'Apply to lead a regional chapter in our developer ambassador programme and community mentorship cohort.',
+      },
+    ],
+    snippet: 'Regional chapters and ambassador programme.',
+    searchSourceUrl: 'https://chainbuilders.test/community',
+    decisionMakers: [{ fullName: 'Elena Costa', role: 'Head of Community' }],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 2,
+    services: [svcE],
+  });
+  assert.equal(evalE.qualificationStatus, 'qualified');
+
+  // F. Events & Hackathons
+  const svcF = byId.get('events_hackathons_ecosystem')!;
+  const evalF = evaluateOrganizationServices({
+    company: 'LaunchHub Accelerator',
+    domain: 'launchhub-vc.test',
+    website: 'https://launchhub-vc.test/',
+    businessSummary: 'Startup accelerator and venture fund hosting quarterly hackathons and demo days.',
+    pages: [
+      {
+        url: 'https://launchhub-vc.test/hackathon',
+        title: 'Global Buildathon & Demo Day',
+        text: 'LaunchHub Accelerator is organizing a global hackathon and developer demo day with partner sponsors.',
+      },
+    ],
+    snippet: 'Startup accelerator organizing developer hackathon and demo day.',
+    searchSourceUrl: 'https://launchhub-vc.test/hackathon',
+    decisionMakers: [{ fullName: 'Grace Liu', role: 'Event Director' }],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 2,
+    services: [svcF],
+  });
+  assert.equal(evalF.qualificationStatus, 'qualified');
+
+  // G. Technical Consulting (even a Marketing Agency buying tech migration consulting qualifies!)
+  const svcG = byId.get('consult_dx_docs_architecture')!;
+  const evalG = evaluateOrganizationServices({
+    company: 'BrightMark Marketing Agency',
+    domain: 'brightmark-agency.test',
+    website: 'https://brightmark-agency.test/',
+    businessSummary: 'B2B growth marketing agency migrating its internal client analytics portal and seeking fractional CTO technical architecture guidance.',
+    pages: [
+      {
+        url: 'https://brightmark-agency.test/',
+        title: 'BrightMark Marketing Agency',
+        text: 'Our marketing agency is undergoing a platform migration and architecture review for our new client analytics workspace, seeking a technical advisor.',
+      },
+    ],
+    snippet: 'Marketing agency scaling client analytics platform migration.',
+    searchSourceUrl: 'https://brightmark-agency.test/',
+    decisionMakers: [{ fullName: 'David Ross', role: 'Managing Director' }],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 2,
+    services: [svcG],
+  });
+  assert.equal(evalG.qualificationStatus, 'qualified', 'Non-competing marketing agency should qualify as a consulting buyer');
+
+  // H. Custom Service derived solely from name + description (never uses Technical Docs logic)
+  const customBlueprint = deriveCustomServiceBlueprint({
+    name: 'Developer Podcast & YouTube Technical Series Launch',
+    description: 'Help developer YouTubers and technical podcast creators launch sponsored video series and engineering workshops.',
+  });
+  assert.ok(customBlueprint.targetOrgTypes.includes('creator_media'));
+  assert.ok(customBlueprint.preferredCategories.includes('creators'));
+  assert.ok(customBlueprint.queryTemplates.length >= 2);
+  const customSvc = customDocToServiceDefinition({
+    serviceId: 'custom-podcast-series',
+    name: 'Developer Podcast & YouTube Technical Series Launch',
+    description: 'Help developer YouTubers and technical podcast creators launch sponsored video series and engineering workshops.',
+  });
+  const evalH = evaluateOrganizationServices({
+    company: 'CodeStream Podcast',
+    domain: 'codestream-pod.test',
+    website: 'https://codestream-pod.test/',
+    businessSummary: 'Weekly developer YouTube channel and engineering podcast open for new sponsored technical series.',
+    pages: [
+      {
+        url: 'https://codestream-pod.test/',
+        title: 'CodeStream Podcast',
+        text: 'We run a weekly developer podcast and YouTube technical workshop series with active sponsor partnerships.',
+      },
+    ],
+    snippet: 'Developer YouTube channel and engineering podcast.',
+    searchSourceUrl: 'https://codestream-pod.test/',
+    decisionMakers: [{ fullName: 'Alex Mercer', role: 'Creator & Host' }],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 2,
+    services: [customSvc],
+  });
+  assert.equal(evalH.qualificationStatus, 'qualified');
+  assert.equal(evalH.prospectCategory, 'creator');
+});
+
+await runTest('12. Service-specific competitor exclusions & community Discord guard', async () => {
+  const byId = new Map(DEFAULT_SERVICE_CATALOGUE.map((s) => [s.id, s]));
+
+  // Competing software outsourcing agency rejected for Software Engineering
+  const outSourceEval = evaluateOrganizationServices({
+    company: 'BuildFast Outsourcing',
+    domain: 'buildfast.test',
+    website: 'https://buildfast.test/',
+    businessSummary: 'Dedicated software development agency and staff augmentation partner. Hire our developers.',
+    pages: [{ url: 'https://buildfast.test/', title: 'BuildFast', text: 'We are a custom software development agency offering staff augmentation and dedicated development teams.' }],
+    snippet: 'Software development agency.',
+    searchSourceUrl: 'https://buildfast.test/',
+    decisionMakers: [],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 2,
+    services: [byId.get('eng_saas_mvp')!],
+  });
+  assert.equal(outSourceEval.qualificationStatus, 'rejected');
+  assert.equal(outSourceEval.relationshipRole, 'competitor_provider');
+
+  // Competing DevRel agency rejected for DevRel
+  const devrelAgencyEval = evaluateOrganizationServices({
+    company: 'AdvocateOps',
+    domain: 'advocateops.test',
+    website: 'https://advocateops.test/',
+    businessSummary: 'Fractional DevRel agency helping developer tools.',
+    pages: [{ url: 'https://advocateops.test/', title: 'AdvocateOps', text: 'Full-service developer relations agency and fractional devrel consultancy for API startups.' }],
+    snippet: 'DevRel agency.',
+    searchSourceUrl: 'https://advocateops.test/',
+    decisionMakers: [],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 2,
+    services: [byId.get('devrel_strategy_advocacy')!],
+  });
+  assert.equal(devrelAgencyEval.qualificationStatus, 'rejected');
+
+  // Lone Discord footer link without ambassador/chapter/community growth signal should NOT qualify Community Building
+  const loneDiscordEval = evaluateOrganizationServices({
+    company: 'WidgetSaaS',
+    domain: 'widgetsaas.test',
+    website: 'https://widgetsaas.test/',
+    businessSummary: 'B2B SaaS invoicing software for small accountants.',
+    pages: [{ url: 'https://widgetsaas.test/', title: 'WidgetSaaS', text: 'Simple B2B invoicing software. Join our Discord.' }],
+    snippet: 'B2B invoicing SaaS.',
+    searchSourceUrl: 'https://widgetsaas.test/',
+    decisionMakers: [],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 1,
+    services: [byId.get('comm_strategy_management')!],
+  });
+  assert.equal(loneDiscordEval.qualificationStatus, 'rejected');
+});
+
+await runTest('13. Expanded prospect universe: YouTube creator with published gmail.com qualifies end-to-end', async () => {
+  const harness = createInMemoryResearchJobHarness();
+  const leadsMock = mockEmptyLeadsAndSuppressions();
+
+  try {
+    const job = await createLeadResearchJob({
+      selectedServiceIds: ['content_tutorials_video'],
+      category: 'creators',
+      isGlobal: true,
+      desiredCount: 1,
+      enrichmentMode: 'deterministic',
+      runImmediately: false,
+    });
+
+    const ytFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      if (urlStr.includes('/youtube/v3/search')) {
+        return {
+          ok: true,
+          json: async () => ({
+            items: [{ id: { channelId: 'UC_DEV_CREATOR_1' }, snippet: { title: 'Dev Craft Studio' } }],
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          items: [
+            {
+              id: 'UC_DEV_CREATOR_1',
+              snippet: {
+                title: 'Dev Craft Studio',
+                customUrl: '@devcraftstudio',
+                country: 'NG',
+                description:
+                  'Software engineering tutorials, API walkthroughs, and developer workshops. Business & sponsorship inquiries: devcraftstudio@gmail.com',
+              },
+              statistics: { subscriberCount: '64000', hiddenSubscriberCount: false },
+            },
+          ],
+        }),
+      } as Response;
+    }) as typeof fetch;
+
+    const completed = await runResearchJobUntilStop(String(job._id), {
+      skipCache: true,
+      sleepFn: async () => undefined,
+      youtubeFetchFn: ytFetch,
+      youtubeApiKey: 'test-yt-key',
+      emailVerifierDeps: {
+        dnsResolveMxFn: async () => [{ exchange: 'gmail-smtp-in.l.google.com', priority: 5 }],
+        dnsResolveHostFn: async () => ['142.250.1.26'],
+      },
+      searchWebFn: async () => [],
+      fetchPageFn: async (url) => ({
+        ok: false,
+        status: 404,
+        url,
+        finalUrl: url,
+        contentType: 'text/html',
+        body: '',
+      }),
+    });
+
+    assert.ok(completed);
+    assert.equal(completed.prospects.length, 1);
+    const creator = completed.prospects[0];
+    assert.equal(creator.prospectCategory, 'creator');
+    assert.equal(creator.email, 'devcraftstudio@gmail.com');
+    assert.equal(creator.emailConfidence, 'verified_published');
+    assert.equal(creator.qualificationStatus, 'qualified');
+    const serialized = serializeResearchJob(completed);
+    assert.equal(serialized.prospects[0].prospectCategory, 'creator');
+  } finally {
+    harness.restore();
+    leadsMock.restore();
+  }
+});
+
+await runTest('14. Generic org inbox stays out of named DecisionMaker.email while strong no-email buyers stay needs_review', async () => {
+  const harness = createInMemoryResearchJobHarness();
+  const leadsMock = mockEmptyLeadsAndSuppressions();
+
+  try {
+    const job = await createLeadResearchJob({
+      selectedServiceIds: ['eng_saas_mvp'],
+      targetOrgTypes: ['saas', 'startup'],
+      isGlobal: true,
+      desiredCount: 2,
+      enrichmentMode: 'deterministic',
+      runImmediately: false,
+    });
+
+    const hits: WebSearchHit[] = [
+      {
+        title: 'GenericInboxSaaS | Workflow Platform',
+        url: 'https://genericinbox.test/',
+        snippet: 'SaaS workflow platform launching new API integrations and dashboard portal.',
+        query: 'q',
+      },
+      {
+        title: 'ZeroMailSaaS | Launching New Portal',
+        url: 'https://zeromail.test/',
+        snippet: 'B2B SaaS platform hiring software engineers to build custom customer dashboard.',
+        query: 'q',
+      },
+    ];
+
+    const siteHtml: Record<string, string> = {
+      'https://genericinbox.test/': `<html><head><title>GenericInboxSaaS</title></head><body>
+        <p>GenericInboxSaaS builds workflow SaaS dashboards and is launching a new web platform and hiring engineers.</p>
+        <p>Founder & CEO: Jordan Vance</p>
+        <a href="mailto:info@genericinbox.test">info@genericinbox.test</a>
+      </body></html>`,
+      'https://zeromail.test/': `<html><head><title>ZeroMailSaaS</title></head><body>
+        <p>ZeroMailSaaS is a B2B SaaS startup launching a new product dashboard and hiring full-stack engineers.</p>
+        <a href="/contact">Contact Us</a>
+      </body></html>`,
+    };
+
+    const completed = await runResearchJobUntilStop(String(job._id), {
+      skipCache: true,
+      sleepFn: async () => undefined,
+      emailVerifierDeps: {
+        dnsResolveMxFn: async () => [{ exchange: 'mx.example.test', priority: 10 }],
+        dnsResolveHostFn: async () => ['93.184.216.34'],
+      },
+      searchWebFn: async (q) => hits.map((h) => ({ ...h, query: q })),
+      fetchPageFn: async (url) => {
+        const html = siteHtml[url] || siteHtml[`${url}/`];
+        if (!html) {
+          return { ok: false, status: 404, url, finalUrl: url, contentType: 'text/html', body: '' };
+        }
+        return { ok: true, status: 200, url, finalUrl: url, contentType: 'text/html', body: html };
+      },
+    });
+
+    assert.ok(completed);
+    const genericOrg = completed.prospects.find((p) => p.domain === 'genericinbox.test');
+    assert.ok(genericOrg);
+    assert.equal(genericOrg.email, 'info@genericinbox.test');
+    assert.equal(genericOrg.emailConfidence, 'published_generic');
+    assert.ok((genericOrg.decisionMakers || []).length >= 1);
+    assert.equal(
+      genericOrg.decisionMakers?.[0]?.email,
+      '',
+      'Generic org email must NEVER be attached to a named DecisionMaker personal email'
+    );
+
+    const zeroMail = completed.prospects.find((p) => p.domain === 'zeromail.test');
+    assert.ok(zeroMail, 'Strong buyer without email must be preserved as needs_review, not rejected');
+    assert.equal(zeroMail.qualificationStatus, 'needs_review');
+  } finally {
+    harness.restore();
+    leadsMock.restore();
+  }
+});
+
+await runTest('15. Anti-inflation score deduplication & published date extraction', async () => {
+  const htmlWithDate = `<html><head>
+    <title>ScaleFlow | Platform</title>
+    <meta property="article:published_time" content="2026-03-14T09:00:00Z" />
+  </head><body><p>ScaleFlow SaaS platform hiring software engineers and launching a new product portal.</p></body></html>`;
+  const htmlNoDate = `<html><head><title>ScaleFlow Blog</title></head><body><p>ScaleFlow SaaS platform hiring software engineers and launching a new product portal.</p></body></html>`;
+
+  const st = extractStructuredData([
+    { url: 'https://scaleflow.test/news', title: 'ScaleFlow News', text: 'ScaleFlow SaaS platform hiring software engineers.', rawHtml: htmlWithDate },
+    { url: 'https://scaleflow.test/blog/dup', title: 'ScaleFlow Blog', text: 'ScaleFlow SaaS platform hiring software engineers.', rawHtml: htmlNoDate },
+  ]);
+  assert.equal(st.pageDates['https://scaleflow.test/news'], '2026-03-14');
+  assert.equal(st.pageDates['https://scaleflow.test/blog/dup'], undefined);
+
+  const svc = resolveServicesForJob(['eng_saas_mvp'])[0];
+  const baseline = evaluateOrganizationServices({
+    company: 'ScaleFlow',
+    domain: 'scaleflow.test',
+    website: 'https://scaleflow.test/',
+    businessSummary: 'SaaS workflow product.',
+    pages: [
+      {
+        url: 'https://scaleflow.test/',
+        title: 'ScaleFlow',
+        text: 'ScaleFlow SaaS platform hiring engineers and launching a new web application.',
+        publishedDate: st.pageDates['https://scaleflow.test/news'] || '',
+      },
+    ],
+    snippet: 'SaaS platform.',
+    searchSourceUrl: 'https://scaleflow.test/',
+    decisionMakers: [],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 1,
+    services: [svc],
+  });
+
+  const repeated = evaluateOrganizationServices({
+    company: 'ScaleFlow',
+    domain: 'scaleflow.test',
+    website: 'https://scaleflow.test/',
+    businessSummary: 'SaaS workflow product.',
+    pages: [
+      {
+        url: 'https://scaleflow.test/',
+        title: 'ScaleFlow',
+        text: 'ScaleFlow SaaS platform hiring engineers and launching a new web application. '.repeat(8),
+        publishedDate: '2026-03-14',
+      },
+      {
+        url: 'https://scaleflow.test/duplicate',
+        title: 'ScaleFlow',
+        text: 'ScaleFlow SaaS platform hiring engineers and launching a new web application. '.repeat(8),
+        publishedDate: '',
+      },
+    ],
+    snippet: 'SaaS platform.',
+    searchSourceUrl: 'https://scaleflow.test/',
+    decisionMakers: [],
+    hasVerifiedOrPublishedEmail: true,
+    hasAnyEmail: true,
+    hasPhoneOrContactPage: true,
+    crawledPagesCount: 1,
+    services: [svc],
+  });
+
+  assert.equal(
+    repeated.serviceOpportunities[0]?.scoreBreakdown?.opportunityEvidence,
+    baseline.serviceOpportunities[0]?.scoreBreakdown?.opportunityEvidence,
+    'Repeating identical blurbs/keywords across duplicate URLs must not inflate opportunityEvidence score'
+  );
+  assert.equal(
+    repeated.serviceOpportunities[0]?.opportunitySignals.length,
+    baseline.serviceOpportunities[0]?.opportunitySignals.length
+  );
 });
 
 console.log(`\nMulti-Service Research Tests finished: ${passed} passed.`);

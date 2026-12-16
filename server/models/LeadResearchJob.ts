@@ -145,12 +145,40 @@ export interface ProspectEmailVerification {
 export const QUALIFICATION_STATUSES = ['qualified', 'needs_review', 'rejected'] as const;
 export type QualificationStatus = (typeof QUALIFICATION_STATUSES)[number];
 
+export const PROSPECT_CATEGORIES = ['organization', 'individual', 'creator'] as const;
+export type ProspectCategory = (typeof PROSPECT_CATEGORIES)[number];
+
+export const PROSPECT_RELATIONSHIP_ROLES = [
+  'potential_buyer',
+  'competitor_provider',
+  'partner_collaborator',
+  'sponsor_funder',
+  'referral_source',
+  'irrelevant',
+] as const;
+export type ProspectRelationshipRole = (typeof PROSPECT_RELATIONSHIP_ROLES)[number];
+
+export const SIGNAL_CONFIDENCE_LEVELS = ['high', 'medium', 'low'] as const;
+export type SignalConfidenceLevel = (typeof SIGNAL_CONFIDENCE_LEVELS)[number];
+
 export interface ProspectOpportunitySignal {
   signalId: string;
   label: string;
   evidenceSnippet: string;
   sourceUrl: string;
   matchedTerms: string[];
+  sourceType?: string;
+  detectedDate?: string;
+  confidenceLevel?: SignalConfidenceLevel;
+  whyItIndicatesOpportunity?: string;
+}
+
+export interface ServiceOpportunityScoreBreakdown {
+  orgFit: number;
+  serviceRelevance: number;
+  opportunityEvidence: number;
+  decisionMakerRelevance: number;
+  contactConfidence: number;
 }
 
 export interface ProspectServiceOpportunity {
@@ -159,9 +187,11 @@ export interface ProspectServiceOpportunity {
   categoryId: string;
   categoryName: string;
   qualificationStatus: QualificationStatus;
+  relationshipRole?: ProspectRelationshipRole;
   fitScore: number;
   commercialScore: number;
   evidenceConfidenceScore: number;
+  scoreBreakdown?: ServiceOpportunityScoreBreakdown;
   fitReason: string;
   explanation: string;
   opportunitySignals: ProspectOpportunitySignal[];
@@ -192,6 +222,10 @@ export interface ResearchProspectSubdoc {
   location: string;
   website: string;
   businessSummary: string;
+  prospectCategory?: ProspectCategory;
+  relationshipRole?: ProspectRelationshipRole;
+  primaryActivity?: string;
+  whyWorthApproaching?: string;
   organizationTypes?: string[];
   qualificationStatus?: QualificationStatus;
   rejectionReason?: string;
@@ -353,6 +387,21 @@ const ProspectOpportunitySignalSchema = new Schema<ProspectOpportunitySignal>(
     evidenceSnippet: { type: String, default: '' },
     sourceUrl: { type: String, default: '' },
     matchedTerms: { type: [String], default: [] },
+    sourceType: { type: String, default: '' },
+    detectedDate: { type: String, default: '' },
+    confidenceLevel: { type: String, enum: SIGNAL_CONFIDENCE_LEVELS, default: 'medium' },
+    whyItIndicatesOpportunity: { type: String, default: '' },
+  },
+  { _id: false }
+);
+
+const ServiceOpportunityScoreBreakdownSchema = new Schema<ServiceOpportunityScoreBreakdown>(
+  {
+    orgFit: { type: Number, default: 0 },
+    serviceRelevance: { type: Number, default: 0 },
+    opportunityEvidence: { type: Number, default: 0 },
+    decisionMakerRelevance: { type: Number, default: 0 },
+    contactConfidence: { type: Number, default: 0 },
   },
   { _id: false }
 );
@@ -364,9 +413,15 @@ const ProspectServiceOpportunitySchema = new Schema<ProspectServiceOpportunity>(
     categoryId: { type: String, default: '' },
     categoryName: { type: String, default: '' },
     qualificationStatus: { type: String, enum: QUALIFICATION_STATUSES, default: 'needs_review' },
+    relationshipRole: {
+      type: String,
+      enum: PROSPECT_RELATIONSHIP_ROLES,
+      default: 'potential_buyer',
+    },
     fitScore: { type: Number, default: 0 },
     commercialScore: { type: Number, default: 0 },
     evidenceConfidenceScore: { type: Number, default: 0 },
+    scoreBreakdown: { type: ServiceOpportunityScoreBreakdownSchema, default: undefined },
     fitReason: { type: String, default: '' },
     explanation: { type: String, default: '' },
     opportunitySignals: { type: [ProspectOpportunitySignalSchema], default: [] },
@@ -401,6 +456,18 @@ const ResearchProspectSchema = new Schema<ResearchProspectSubdoc>(
     location: { type: String, default: '', trim: true, maxlength: 160 },
     website: { type: String, default: '', trim: true, maxlength: 500 },
     businessSummary: { type: String, default: '', trim: true, maxlength: 1000 },
+    prospectCategory: {
+      type: String,
+      enum: PROSPECT_CATEGORIES,
+      default: 'organization',
+    },
+    relationshipRole: {
+      type: String,
+      enum: PROSPECT_RELATIONSHIP_ROLES,
+      default: 'potential_buyer',
+    },
+    primaryActivity: { type: String, default: '', trim: true, maxlength: 500 },
+    whyWorthApproaching: { type: String, default: '', trim: true, maxlength: 600 },
     organizationTypes: { type: [String], default: [] },
     qualificationStatus: { type: String, enum: QUALIFICATION_STATUSES, default: 'qualified' },
     rejectionReason: { type: String, default: '', trim: true, maxlength: 400 },
